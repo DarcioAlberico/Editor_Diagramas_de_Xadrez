@@ -22,6 +22,17 @@ class OcrBoardResult:
     height: float
     confidence: Optional[float] = None
 
+    def rect_in(self, area: Rect) -> Rect:
+        """Onde o tabuleiro está dentro de `area` (o motor responde em frações dela)."""
+        x0, y0, x1, y1 = area
+        w, h = max(1.0, x1 - x0), max(1.0, y1 - y0)
+        return (
+            x0 + (self.xc - self.width / 2.0) * w,
+            y0 + (self.yc - self.height / 2.0) * h,
+            x0 + (self.xc + self.width / 2.0) * w,
+            y0 + (self.yc + self.height / 2.0) * h,
+        )
+
 
 @dataclass
 class OcrPrediction:

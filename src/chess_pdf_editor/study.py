@@ -81,6 +81,36 @@ def merge_pgn_comments(saved: Mapping[str, Mapping[str, str]], from_pgn: MoveCom
     return merged
 
 
+def _clean_comments(
+    move_comments: Mapping[object, Mapping[str, str]]
+) -> dict[Union[int, str], dict[str, str]]:
+    """Comentários por lance: o número dele na linha ou o caminho até ele na árvore."""
+    comments: dict[Union[int, str], dict[str, str]] = {}
+    for ply, values in move_comments.items():
+        key: Union[int, str]
+        try:
+            key = int(ply)
+        except (TypeError, ValueError):
+            key = str(ply)
+        comments[key] = {
+            when: str(values.get(when, "")).strip() for when in ("before", "after")
+        }
+    return comments
+
+
+def _append_comment(target: chess.pgn.GameNode, text: str) -> None:
+    if text:
+        target.comment = f"{target.comment} {text}".strip()
+
+
+def _append_starting_comment(target: chess.pgn.GameNode, text: str) -> None:
+    if isinstance(target, chess.pgn.ChildNode):
+        if text:
+            target.starting_comment = f"{target.starting_comment} {text}".strip()
+    else:
+        _append_comment(target, text)
+
+
 class StudyGame:
     """Study board state backed by python-chess PGN nodes.
 
@@ -290,19 +320,7 @@ class StudyGame:
             if not game.headers.get(name, "").strip("?.*"):
                 game.headers[name] = default
 
-        comments: dict[Union[int, str], dict[str, str]] = {}
-        if move_comments:
-            for ply, values in move_comments.items():
-                key: Union[int, str]
-                try:
-                    key = int(ply)
-                except Exception:
-                    key = str(ply)
-                comments[key] = {
-                    "before": str(values.get("before", "")).strip(),
-                    "after": str(values.get("after", "")).strip(),
-                }
-
+        comments = _clean_comments(move_comments or {})
         moves_to_export = self._mainline_moves() if include_all else self._path_moves()
         max_ply = len(moves_to_export)
 
@@ -313,45 +331,26 @@ class StudyGame:
                 "after": comment_after.strip(),
             }
 
-        def append_comment(target: chess.pgn.ChildNode | chess.pgn.Game, text: str) -> None:
-            text = text.strip()
-            if not text:
-                return
-            target.comment = text if not target.comment else f"{target.comment} {text}"
-
-        def append_starting_comment(target: chess.pgn.ChildNode | chess.pgn.Game, text: str) -> None:
-            text = text.strip()
-            if not text:
-                return
-            if isinstance(target, chess.pgn.ChildNode):
-                target.starting_comment = (
-                    text if not target.starting_comment else f"{target.starting_comment} {text}"
-                )
-            else:
-                append_comment(target, text)
-
         node: chess.pgn.GameNode = game
         root_comments = comments.get(0, {})
-        append_comment(game, root_comments.get("before", ""))
+        _append_comment(game, root_comments.get("before", ""))
 
         for ply_idx, move in enumerate(moves_to_export, start=1):
             ply_comments = comments.get(ply_idx, {})
-            append_comment(node, ply_comments.get("before", ""))
+            _append_comment(node, ply_comments.get("before", ""))
             child = next((variation for variation in node.variations if variation.move == move), None)
             if child is None:
                 child = node.add_variation(move)
             node = child
-            append_comment(node, ply_comments.get("after", ""))
+            _append_comment(node, ply_comments.get("after", ""))
 
         for key, values in comments.items():
-            if not isinstance(key, str) or key == "0":
-                continue
-            target = self._find_node_by_path(game, key)
+            target = self._find_node_by_path(game, key) if isinstance(key, str) else None
             if target is None:
                 continue
-            append_starting_comment(target, values.get("before", ""))
-            append_comment(target, values.get("after", ""))
-        append_comment(game, root_comments.get("after", ""))
+            _append_starting_comment(target, values.get("before", ""))
+            _append_comment(target, values.get("after", ""))
+        _append_comment(game, root_comments.get("after", ""))
         return str(game)
 
     def _path_nodes(self) -> list[chess.pgn.GameNode]:

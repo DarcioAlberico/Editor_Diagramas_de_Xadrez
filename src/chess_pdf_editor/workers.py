@@ -160,18 +160,13 @@ class BatchOcrWorker(QtCore.QThread):
 
         page_rect = service.doc[page_num].rect
         page_area = max(1.0, page_rect.width * page_rect.height)
-        width_px = max(1.0, float(rendered.width_px))
-        height_px = max(1.0, float(rendered.height_px))
+        page_image = (0.0, 0.0, float(rendered.width_px), float(rendered.height_px))
 
         detections: list[BoardDetection] = []
         for result in prediction.results:
-            rect_img = (
-                (result.xc - result.width / 2.0) * width_px,
-                (result.yc - result.height / 2.0) * height_px,
-                (result.xc + result.width / 2.0) * width_px,
-                (result.yc + result.height / 2.0) * height_px,
+            rect_pdf = service.image_rect_to_pdf_rect(
+                page_num, result.rect_in(page_image), rendered.matrix
             )
-            rect_pdf = service.image_rect_to_pdf_rect(page_num, rect_img, rendered.matrix)
             x0, y0, x1, y1 = rect_pdf
             area = max(0.0, x1 - x0) * max(0.0, y1 - y0)
             detections.append(

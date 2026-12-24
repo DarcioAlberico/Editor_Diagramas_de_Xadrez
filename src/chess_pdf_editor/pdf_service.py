@@ -715,6 +715,33 @@ def _covering_runs(entries: list[fitz.Rect], span_start: float, span_end: float,
     return entries if covered >= side * MIN_RUN_COVERAGE else []
 
 
+def _coordinate_kind(token: str) -> Optional[str]:
+    if len(token) != 1:
+        return None
+    if token.lower() in _FILE_LABELS:
+        return "file"
+    return "rank" if token in _RANK_LABELS else None
+
+
+def _coordinate_side(
+    board: fitz.Rect, box: fitz.Rect, kind: Optional[str], slack: float
+) -> Optional[str]:
+    """De que lado do tabuleiro está a coordenada; `None` se não é uma.
+
+    "Fora do tabuleiro" é medido pelo **centro**, não por interseção zero: a fileira de
+    coordenadas encosta na borda, e a caixa da palavra invade o retângulo detectado por
+    1 ou 2 pt. Exigir interseção vazia descartava justamente as fileiras coladas — o
+    caso mais comum.
+    """
+    center_x = (box.x0 + box.x1) / 2.0
+    center_y = (box.y0 + box.y1) / 2.0
+    if kind == "file" and board.x0 - slack <= center_x <= board.x1 + slack:
+        return "below" if center_y > board.y1 else ("above" if center_y < board.y0 else None)
+    if kind == "rank" and board.y0 - slack <= center_y <= board.y1 + slack:
+        return "right" if center_x > board.x1 else ("left" if center_x < board.x0 else None)
+    return None
+
+
 def find_coordinate_labels(page: fitz.Page, rect_pdf: Rect) -> list[fitz.Rect]:
     """Caixas das coordenadas do diagrama original em volta de `rect_pdf`.
 
@@ -732,45 +759,23 @@ def find_coordinate_labels(page: fitz.Page, rect_pdf: Rect) -> list[fitz.Rect]:
 
     # Cada lado é avaliado separadamente: uma fileira de letras embaixo não
     # legitima um dígito solto na lateral.
-    singles: dict[str, list[tuple[fitz.Rect, float]]] = {
-        "above": [], "below": [], "left": [], "right": [],
-    }
-    runs: dict[str, list[fitz.Rect]] = {"above": [], "below": [], "left": [], "right": []}
+    singles: dict[str, list[tuple[fitz.Rect, float]]] = defaultdict(list)
+    runs: dict[str, list[fitz.Rect]] = defaultdict(list)
 
     for box, text in _page_words(page):
         token = text.strip()
-        if not token:
+        if not token or (box & outer).is_empty:
             continue
-        if (box & outer).is_empty:
-            continue
-
         run_kind = _coordinate_run_kind(token)
-        is_file = run_kind == "file" or (len(token) == 1 and token.lower() in _FILE_LABELS)
-        is_rank = run_kind == "rank" or (len(token) == 1 and token in _RANK_LABELS)
-        if not (is_file or is_rank):
-            continue
-
-        center_x = (box.x0 + box.x1) / 2.0
-        center_y = (box.y0 + box.y1) / 2.0
-        # "Fora do tabuleiro" é medido pelo **centro**, não por interseção zero: a
-        # fileira de coordenadas encosta na borda, e a caixa da palavra invade o
-        # retângulo detectado por 1 ou 2 pt. Exigir interseção vazia descartava
-        # justamente as fileiras coladas — o caso mais comum.
-        if board.x0 < center_x < board.x1 and board.y0 < center_y < board.y1:
-            continue
-        side: Optional[str] = None
-        if is_file and board.x0 - slack <= center_x <= board.x1 + slack:
-            side = "below" if center_y > board.y1 else ("above" if center_y < board.y0 else None)
-        elif is_rank and board.y0 - slack <= center_y <= board.y1 + slack:
-            side = "right" if center_x > board.x1 else ("left" if center_x < board.x0 else None)
+        side = _coordinate_side(board, box, run_kind or _coordinate_kind(token), slack)
         if side is None:
             continue
-
         if run_kind is not None:
             runs[side].append(box)
         else:
             # A posição guardada é a do eixo em que a fileira se alinha.
-            singles[side].append((box, center_y if side in ("above", "below") else center_x))
+            along = box.y0 + box.y1 if side in ("above", "below") else box.x0 + box.x1
+            singles[side].append((box, along / 2.0))
 
     found: list[fitz.Rect] = []
     for entries in singles.values():

@@ -1051,7 +1051,7 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         self.btn_add.setEnabled(has_selection and has_position)
         self.btn_add_eraser.setEnabled(has_selection)
         self.btn_remove.setEnabled(self._selected_change() is not None)
-        self.btn_clear.setEnabled(bool(self.operations or self.erase_operations))
+        self.btn_clear.setEnabled(has_changes)
         self.btn_style_batch.setEnabled(has_pdf and bool(self.operations))
         self.act_style_batch.setEnabled(has_pdf and bool(self.operations))
         # Exportar diagramas não precisa do PDF aberto — renderiza da FEN — mas
@@ -1062,7 +1062,12 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         self.act_recognize_page.setEnabled(has_pdf)
         self.act_recognize_full.setEnabled(has_pdf)
         self.act_add_operation.setEnabled(has_selection and has_position)
+        self._guide_next_step(has_pdf, has_selection, has_position, has_changes)
 
+    def _guide_next_step(
+        self, has_pdf: bool, has_selection: bool, has_position: bool, has_changes: bool
+    ) -> None:
+        """Diz o próximo passo e destaca o botão dele."""
         if not has_pdf:
             self.edit_context_label.setText("Abra um PDF para iniciar o fluxo de edição.")
             self._set_primary_button(None)
@@ -2533,6 +2538,24 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         margin = max(6.0, max(x1 - x0, y1 - y0) * ratio)
         return (x0 - margin, y0 - margin, x1 + margin, y1 + margin)
 
+    def _refresh_before_after(
+        self, rect_pdf: Optional[Rect], operations: Sequence[OverlayOperation], options: dict
+    ) -> None:
+        if not self.compare_group.isChecked():
+            return
+        if rect_pdf is None:
+            self.before_after.set_message(
+                "Selecione um diagrama e monte a posição para ver o antes e depois."
+            )
+            return
+        region = self._expanded_rect(rect_pdf)
+        self.before_after.set_images(
+            self.pdf_service.render_region(self.current_page, 2.0, region),
+            self.pdf_service.render_region_with_operations(
+                self.current_page, 2.0, region, operations, **options
+            ),
+        )
+
     def _refresh_result_preview(self) -> None:
         if not self.pdf_service or not self.current_render:
             self.before_after.set_message("Abra um PDF para comparar antes e depois.")
@@ -2553,28 +2576,24 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
 
         if not want_page and not want_thumbs:
             self.current_preview_render = None
-            if self.compare_group.isChecked():
-                self.before_after.set_message(
-                    "Selecione um diagrama e monte a posição para ver o antes e depois."
-                )
+            self._refresh_before_after(None, operations, {})
             self._show_original_render()
             return
 
         zoom = float(self.zoom_spin.value())
-        whiteout = self.whiteout_check.isChecked()
-        include_link = self.include_lichess_link_check.isChecked()
-        erase_coordinates = self.erase_coordinates_check.isChecked()
-
+        options = {
+            "erase_operations": erasers,
+            "whiteout": self.whiteout_check.isChecked(),
+            "include_lichess_link": self.include_lichess_link_check.isChecked(),
+            "erase_coordinates": self.erase_coordinates_check.isChecked(),
+        }
         try:
             if want_page:
                 self.current_preview_render = self.pdf_service.render_page_with_operations(
                     self.current_page,
                     zoom,
                     operations,
-                    erase_operations=erasers,
-                    whiteout=whiteout,
-                    include_lichess_link=include_link,
-                    erase_coordinates=erase_coordinates,
+                    **options,
                 )
                 if want_curtain:
                     self._apply_curtain_view(self.current_render, self.current_preview_render)
@@ -2586,24 +2605,7 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
                 self.current_preview_render = None
                 self._show_original_render()
 
-            if want_thumbs and compare_rect is not None:
-                region = self._expanded_rect(compare_rect)
-                before_png = self.pdf_service.render_region(self.current_page, 2.0, region)
-                after_png = self.pdf_service.render_region_with_operations(
-                    self.current_page,
-                    2.0,
-                    region,
-                    operations,
-                    erase_operations=erasers,
-                    whiteout=whiteout,
-                    include_lichess_link=include_link,
-                    erase_coordinates=erase_coordinates,
-                )
-                self.before_after.set_images(before_png, after_png)
-            elif self.compare_group.isChecked():
-                self.before_after.set_message(
-                    "Selecione um diagrama e monte a posição para ver o antes e depois."
-                )
+            self._refresh_before_after(compare_rect, operations, options)
         except Exception as exc:
             self.current_preview_render = None
             self._clear_curtain()
@@ -2877,7 +2879,7 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         return min(hits)[1] if hits else None
 
     def _is_study_mode(self) -> bool:
-        return self.side_stack.isVisible() and self.side_stack.currentIndex() == 1
+        return self.act_mode_study.isChecked()
 
     def _load_operation_into_study(self, idx: int) -> None:
         if not (0 <= idx < len(self.operations)):
@@ -4044,20 +4046,7 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         self._autosave_dirty = False
         self._start_autosave_timer()
 
-        try:
-            current_fp = fingerprint_file(state.source_pdf)
-            if state.source_pdf_fingerprint and current_fp.get("sha256") != state.source_pdf_fingerprint.get("sha256"):
-                logger.warning(
-                    "Fingerprint divergente ao carregar %s (PDF: %s)", project_path, state.source_pdf
-                )
-                if show_dialogs:
-                    QtWidgets.QMessageBox.warning(
-                        self,
-                        "Aviso de integridade",
-                        "O PDF atual difere do PDF usado quando o projeto foi salvo.",
-                    )
-        except Exception:
-            logger.warning("Não foi possível conferir o fingerprint de %s", state.source_pdf, exc_info=True)
+        self._check_book_is_the_same(project_path, state, show_dialogs)
 
         logger.info(
             "Projeto carregado: %s (%d substituições, %d candidatos)",
@@ -4073,6 +4062,24 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         else:
             self.statusBar().showMessage(f"Projeto carregado: {project_path}")
         return True
+
+    def _check_book_is_the_same(
+        self, project_path: str, state: ProjectState, show_dialogs: bool
+    ) -> None:
+        try:
+            current_fp = fingerprint_file(state.source_pdf)
+            if state.source_pdf_fingerprint and current_fp.get("sha256") != state.source_pdf_fingerprint.get("sha256"):
+                logger.warning(
+                    "Fingerprint divergente ao carregar %s (PDF: %s)", project_path, state.source_pdf
+                )
+                if show_dialogs:
+                    QtWidgets.QMessageBox.warning(
+                        self,
+                        "Aviso de integridade",
+                        "O PDF atual difere do PDF usado quando o projeto foi salvo.",
+                    )
+        except Exception:
+            logger.warning("Não foi possível conferir o fingerprint de %s", state.source_pdf, exc_info=True)
 
     def _load_project_dialog(self) -> None:
         project_path, _ = QtWidgets.QFileDialog.getOpenFileName(
