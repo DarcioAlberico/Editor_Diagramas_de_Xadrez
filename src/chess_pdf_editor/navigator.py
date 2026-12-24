@@ -196,7 +196,6 @@ class DiagramNavigatorDialog(RenderWorkerMixin, DiagramFieldsMixin, QtWidgets.QD
 
         bar = QtWidgets.QWidget()
         bar.setLayout(row)
-        self.nav_bar = bar
         return bar
 
     def _build_tags_box(self) -> QtWidgets.QWidget:

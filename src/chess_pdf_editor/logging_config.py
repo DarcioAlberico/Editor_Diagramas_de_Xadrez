@@ -34,9 +34,9 @@ _configured = False
 _log_file_path: Optional[Path] = None
 
 
-def default_log_dir() -> Path:
-    """Diretorio de logs conforme a plataforma (respeitando o override)."""
-    override = os.getenv(LOG_DIR_ENV_VAR, "").strip()
+def app_state_dir(override_env_var: str, name: str) -> Path:
+    """Onde o app guarda o que é dele, conforme a plataforma (respeitando o override)."""
+    override = os.getenv(override_env_var, "").strip()
     if override:
         return Path(override)
 
@@ -46,7 +46,11 @@ def default_log_dir() -> Path:
     else:
         xdg_state = os.getenv("XDG_STATE_HOME", "").strip()
         base = Path(xdg_state) if xdg_state else Path.home() / ".local" / "state"
-    return base / "ChessPdfEditor" / "logs"
+    return base / "ChessPdfEditor" / name
+
+
+def default_log_dir() -> Path:
+    return app_state_dir(LOG_DIR_ENV_VAR, "logs")
 
 
 def _resolve_level(level: Optional[int]) -> int:

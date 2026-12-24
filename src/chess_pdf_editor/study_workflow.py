@@ -122,8 +122,6 @@ class StudyWorkflowMixin:
     def _study_comment_sort_key(key: str) -> tuple[int, str]:
         if str(key).isdigit():
             return (int(key), str(key))
-        if key == "0":
-            return (0, key)
         return (len(str(key).split("|")), str(key))
 
     @staticmethod

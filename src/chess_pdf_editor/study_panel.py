@@ -4,9 +4,6 @@ Extraído de `app.py` (§22.3). O painel não conhece a `MainWindow` — convers
 ela só por sinais (`about_to_change_line`, `pgn_imported`) e por um provedor de
 PGN injetado (`set_pgn_provider`). Era o pedaço de `app.py` com menos amarras, e
 por isso o primeiro a sair.
-
-`StudyDialog` é o mesmo painel numa janela solta, para quem quer o tabuleiro de
-estudo fora do painel lateral.
 """
 from __future__ import annotations
 
@@ -368,25 +365,3 @@ class StudyPanel(QtWidgets.QWidget):
 
     def _on_state_changed(self, message: str) -> None:
         self.status_label.setText(message)
-
-
-class StudyDialog(QtWidgets.QDialog):
-    def __init__(self, parent: QtWidgets.QWidget) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Tabuleiro de Estudo")
-        self.resize(980, 760)
-        self.panel = StudyPanel(self)
-        root = QtWidgets.QVBoxLayout(self)
-        root.addWidget(self.panel)
-
-    def load_piece_placement(
-        self,
-        piece_placement: str,
-        side_to_move: Optional[str] = None,
-        fullmove_number: int = 1,
-    ) -> None:
-        self.panel.load_piece_placement(
-            piece_placement,
-            side_to_move=side_to_move,
-            fullmove_number=fullmove_number,
-        )

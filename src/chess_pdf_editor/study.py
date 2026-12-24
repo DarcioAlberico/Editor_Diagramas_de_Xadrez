@@ -161,18 +161,6 @@ class StudyGame:
         self._current_node = self._game
         self._sync_board_to_current_node()
 
-    def goto_ply(self, ply: int) -> bool:
-        path = self._path_nodes()
-        target = int(ply)
-        if target >= len(path):
-            path = self._mainline_nodes()
-        target = max(0, min(target, len(path) - 1))
-        if path[target] is self._current_node:
-            return False
-        self._current_node = path[target]
-        self._sync_board_to_current_node()
-        return True
-
     def last_move(self) -> Optional[chess.Move]:
         if self._current_node.move is None:
             return None
@@ -380,14 +368,6 @@ class StudyGame:
 
     def _mainline_moves(self) -> list[chess.Move]:
         return list(self._game.mainline_moves())
-
-    def _mainline_nodes(self) -> list[chess.pgn.GameNode]:
-        nodes: list[chess.pgn.GameNode] = [self._game]
-        node: chess.pgn.GameNode = self._game
-        while node.variations:
-            node = node.variation(0)
-            nodes.append(node)
-        return nodes
 
     def _deepest_mainline_node(self) -> chess.pgn.GameNode:
         node: chess.pgn.GameNode = self._game

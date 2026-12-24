@@ -20,7 +20,6 @@ from chess_pdf_editor.legality import (
     SEVERITY_IMPOSSIBLE,
     SEVERITY_SUSPECT,
     audit,
-    has_findings,
     is_impossible,
     labels,
 )
@@ -49,7 +48,6 @@ def test_a_normal_position_has_nothing_to_say() -> None:
     assert audit(NORMAL, "w") == []
     assert audit(NORMAL, "b") == []
     assert is_impossible(NORMAL) is False
-    assert has_findings(NORMAL) is False
 
 
 def test_the_empty_board_is_not_an_error() -> None:

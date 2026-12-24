@@ -51,9 +51,6 @@ def _stub_engine(monkeypatch, module, calls: list):
     class _Engine:
         name = "stub"
 
-        def uses_network(self) -> bool:
-            return False
-
         def predict(self, image_png, filename="board.png", assume_whole_image=False):
             calls.append(filename)
             return OcrPrediction(request_id="stub", status=204, message=None, results=[])
@@ -228,9 +225,6 @@ def test_the_batch_worker_gets_the_chosen_engine(
         seen["mode"] = mode
 
         class _Engine:
-            def uses_network(self):
-                return False
-
             def predict(self, image_png, filename="board.png", assume_whole_image=False):
                 return OcrPrediction(request_id="x", status=204, message=None, results=[])
 
@@ -304,9 +298,6 @@ def _fake_selection_ocr(monkeypatch, fen: str, confidence: float) -> None:
     from chess_pdf_editor.types import OcrBoardResult
 
     class _Engine:
-        def uses_network(self):
-            return False
-
         def predict(self, image_png, filename="board.png", assume_whole_image=False):
             return OcrPrediction(
                 request_id="x",

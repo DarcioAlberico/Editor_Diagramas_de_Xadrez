@@ -28,7 +28,7 @@ from .diagram_export import (
 )
 from .logging_config import get_logger
 from .pdf_service import ExportCanceled, PdfService, apply_operations_to_pdf
-from .recognition import DEFAULT_ENGINE_MODE, RecognitionError, make_engine
+from .recognition import DEFAULT_ENGINE_MODE, RecognitionError, make_engine, warm_up_engine
 from .types import EraseOperation, OverlayOperation, Rect
 
 logger = get_logger("workers")
@@ -95,11 +95,6 @@ class BatchOcrWorker(QtCore.QThread):
         """Pede parada. O worker termina a pagina corrente e sai."""
         self._cancel_requested = True
 
-    @property
-    def next_page(self) -> int:
-        """Pagina onde retomar (util depois de um cancelamento)."""
-        return self._next_page
-
     def _build_engine(self):
         if self._engine_factory is not None:
             return self._engine_factory()
@@ -110,9 +105,7 @@ class BatchOcrWorker(QtCore.QThread):
         )
         # Pagar a carga do modelo agora, e não na primeira página: senão a barra de
         # progresso fica parada em "página 1" por um segundo sem explicação.
-        warm = getattr(engine, "warm_up", None)
-        if callable(warm):
-            warm()
+        warm_up_engine(engine)
         return engine
 
     def run(self) -> None:  # pragma: no cover - exercitado via teste de integracao

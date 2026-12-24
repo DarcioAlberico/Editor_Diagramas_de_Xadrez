@@ -67,9 +67,6 @@ def _install_fake_batch_ocr(
     class _FakeEngine:
         name = "fake"
 
-        def uses_network(self) -> bool:
-            return False
-
         def predict(self, image_bytes, filename="board.png", assume_whole_image=False):
             threads_used.append(QtCore.QThread.currentThread())
             if delay_sec:

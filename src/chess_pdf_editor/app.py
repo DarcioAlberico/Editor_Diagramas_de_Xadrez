@@ -63,7 +63,7 @@ from .recognition import (
     normalize_mode,
 )
 from .report import export_report
-from .study_panel import StudyDialog, StudyPanel
+from .study_panel import StudyPanel
 from .study_workflow import StudyWorkflowMixin
 from .style_batch import StyleBatchDialog, StyleProposal, count_affected
 from .theme import (
@@ -87,17 +87,17 @@ from .types import (
     StudyPosition,
 )
 from .widgets import BeforeAfterWidget, BoardEditorWidget, SelectablePageWidget, board_transform_icon
+from .background_job import open_progress, release_job, request_stop, show_progress
 from .workers import BatchOcrWorker, DiagramExportWorker, ExportWorker
 
 logger = get_logger("app")
 
 
 # `is_dark_theme`, as cores semânticas e o QSS reutilizado saíram para `theme.py`;
-# `StudyPanel`/`StudyDialog` para `study_panel.py` (§22.3). Continuam reexportados
+# `StudyPanel` para `study_panel.py` (§22.3). Continuam reexportados
 # daqui porque `chess_pdf_editor.app.StudyPanel` já era o caminho público.
 __all__ = [
     "MainWindow",
-    "StudyDialog",
     "StudyPanel",
     "comment_highlight_colors",
     "is_dark_theme",
@@ -145,7 +145,6 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         # (posicao antes, posicao aplicada) do ultimo `Auto-orientar`, para o mesmo
         # atalho poder desfazer uma decisao que a heuristica errou (§42).
         self._auto_orient_undo: Optional[tuple[str, str]] = None
-        self.study_dialog: Optional[StudyDialog] = None
         self.gallery_dialog: Optional[GalleryDialog] = None
         self.navigator_dialog: Optional[DiagramNavigatorDialog] = None
         self.project_diff_dialog: Optional[QtWidgets.QDialog] = None
@@ -1522,9 +1521,6 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         self._save_splitter_state(self.main_splitter, "main_splitter_state")
         self._save_splitter_state(self.right_vertical_splitter, "right_vertical_splitter_state")
         self._save_splitter_state(self.study_workspace, "study_workspace_splitter_state")
-        if self.study_dialog:
-            self.study_dialog.close()
-            self.study_dialog = None
         if self.pdf_service:
             self.pdf_service.close()
             self.pdf_service = None
@@ -1721,19 +1717,6 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
             if item is not None and item.data(QtCore.Qt.UserRole) == index:
                 self.candidates_list.setCurrentRow(row)
                 return
-
-    def _open_study_dialog(self) -> None:
-        if self.study_dialog is None:
-            self.study_dialog = StudyDialog(self)
-        side_to_move, fullmove_number = self._current_fen_defaults()
-        self.study_dialog.load_piece_placement(
-            self.board_editor.piece_placement(),
-            side_to_move=side_to_move,
-            fullmove_number=fullmove_number,
-        )
-        self.study_dialog.show()
-        self.study_dialog.raise_()
-        self.study_dialog.activateWindow()
 
     # ------------------------------------------------------------------
     # Historico de alteracoes (undo/redo do modo edicao — Sprint 5.2)
@@ -2349,31 +2332,36 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
 
     def _on_toggle_preview(self, checked: bool) -> None:
         self.preview_result_enabled = bool(checked)
-        self.settings.setValue("preview_result_enabled", self.preview_result_enabled)
-        if self.preview_result_enabled:
-            # As duas são formas de olhar o mesmo resultado, e disputariam a
-            # página: a prévia cheia apagaria o lado "antes" da cortina.
-            self.act_toggle_curtain.setChecked(False)
-            self.statusBar().showMessage(
-                "Prévia ligada: a página mostra como o PDF vai ficar. Ctrl+D volta ao original."
-            )
-        else:
-            self._show_original_render()
-            self.statusBar().showMessage("Prévia desligada: mostrando o PDF original.")
-        self._schedule_preview_refresh(immediate=True)
+        self._switch_result_view(
+            "preview_result_enabled",
+            checked,
+            self.act_toggle_curtain,
+            "Prévia ligada: a página mostra como o PDF vai ficar. Ctrl+D volta ao original.",
+            "Prévia desligada: mostrando o PDF original.",
+        )
 
     def _on_toggle_curtain(self, checked: bool) -> None:
         self.compare_curtain_enabled = bool(checked)
-        self.settings.setValue("compare_curtain_enabled", self.compare_curtain_enabled)
-        if self.compare_curtain_enabled:
-            self.act_toggle_preview.setChecked(False)
-            self.statusBar().showMessage(
-                "Cortina ligada: arraste a linha para comparar antes e depois. "
-                "Ctrl+Shift+D volta ao original."
-            )
+        self._switch_result_view(
+            "compare_curtain_enabled",
+            checked,
+            self.act_toggle_preview,
+            "Cortina ligada: arraste a linha para comparar antes e depois. "
+            "Ctrl+Shift+D volta ao original.",
+            "Cortina desligada: mostrando o PDF original.",
+        )
+
+    def _switch_result_view(
+        self, setting: str, enabled: bool, other: QtGui.QAction, on_text: str, off_text: str
+    ) -> None:
+        """Prévia cheia e cortina são formas de olhar o mesmo resultado e disputariam a
+        página: a prévia apagaria o lado "antes" da cortina. Ligar uma desliga a outra."""
+        self.settings.setValue(setting, bool(enabled))
+        if enabled:
+            other.setChecked(False)
         else:
             self._show_original_render()
-            self.statusBar().showMessage("Cortina desligada: mostrando o PDF original.")
+        self.statusBar().showMessage(on_text if enabled else off_text)
         self._schedule_preview_refresh(immediate=True)
 
     @staticmethod
@@ -2649,9 +2637,7 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
 
     def _selected_operation_index(self) -> Optional[int]:
         idx = self._current_operation_index
-        if idx is not None and 0 <= idx < len(self.operations):
-            return idx
-        return None
+        return idx if idx is not None and 0 <= idx < len(self.operations) else None
 
     def _set_current_operation(self, idx: Optional[int]) -> None:
         """Define a substituicao em foco e sincroniza os paineis dependentes."""
@@ -2677,12 +2663,6 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         self.op_border_spin.setValue(float(op.border_width_pt))
         self._loading_ui = False
         self._update_edit_context_state()
-
-    def _selected_eraser_index(self) -> Optional[int]:
-        idx = self._current_eraser_index
-        if idx is not None and 0 <= idx < len(self.erase_operations):
-            return idx
-        return None
 
     def _selected_change(self) -> Optional[tuple[str, int]]:
         item = self.changes_list.currentItem()
@@ -2885,61 +2865,16 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         x0, y0, x1, y1 = rect
         return f"Seleção na imagem: x0={x0:.1f}, y0={y0:.1f}, x1={x1:.1f}, y1={y1:.1f}"
 
-    def _operation_index_at_image_point(self, x: float, y: float) -> Optional[int]:
+    def _index_at_image_point(self, entries: Sequence, x: float, y: float) -> Optional[int]:
+        """O item sob o ponto; entre sobrepostos, o menor — é o que se quis clicar."""
         if not self.pdf_service or not self.current_render:
             return None
-
-        best_idx: Optional[int] = None
-        best_area: Optional[float] = None
-        point = QtCore.QPointF(float(x), float(y))
-        for idx, op in enumerate(self.operations):
-            if op.page_num != self.current_page:
-                continue
-            rect_img = self.pdf_service.pdf_rect_to_image_rect(
-                self.current_page,
-                op.rect_pdf,
-                self.current_render.matrix,
-            )
-            rect = QtCore.QRectF(
-                QtCore.QPointF(rect_img[0], rect_img[1]),
-                QtCore.QPointF(rect_img[2], rect_img[3]),
-            ).normalized()
-            rect = rect.adjusted(-4.0, -4.0, 4.0, 4.0)
-            if not rect.contains(point):
-                continue
-            area = rect.width() * rect.height()
-            if best_idx is None or area < float(best_area):
-                best_idx = idx
-                best_area = area
-        return best_idx
-
-    def _study_position_index_at_image_point(self, x: float, y: float) -> Optional[int]:
-        if not self.pdf_service or not self.current_render:
-            return None
-
-        best_idx: Optional[int] = None
-        best_area: Optional[float] = None
-        point = QtCore.QPointF(float(x), float(y))
-        for idx, pos in enumerate(self.study_positions):
-            if pos.page_num != self.current_page:
-                continue
-            rect_img = self.pdf_service.pdf_rect_to_image_rect(
-                self.current_page,
-                pos.rect_pdf,
-                self.current_render.matrix,
-            )
-            rect = QtCore.QRectF(
-                QtCore.QPointF(rect_img[0], rect_img[1]),
-                QtCore.QPointF(rect_img[2], rect_img[3]),
-            ).normalized()
-            rect = rect.adjusted(-4.0, -4.0, 4.0, 4.0)
-            if not rect.contains(point):
-                continue
-            area = rect.width() * rect.height()
-            if best_idx is None or area < float(best_area):
-                best_idx = idx
-                best_area = area
-        return best_idx
+        hits: list[tuple[float, int]] = []
+        for idx, entry in enumerate(entries):
+            for x0, y0, x1, y1 in self._page_image_rects([entry]):
+                if x0 - 4.0 <= x <= x1 + 4.0 and y0 - 4.0 <= y <= y1 + 4.0:
+                    hits.append(((x1 - x0) * (y1 - y0), idx))
+        return min(hits)[1] if hits else None
 
     def _is_study_mode(self) -> bool:
         return self.side_stack.isVisible() and self.side_stack.currentIndex() == 1
@@ -2959,12 +2894,12 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         x = float(point[0])
         y = float(point[1])
         if self._is_study_mode():
-            study_idx = self._study_position_index_at_image_point(x, y)
+            study_idx = self._index_at_image_point(self.study_positions, x, y)
             if study_idx is not None:
                 self._focus_study_position(study_idx)
                 return
 
-            op_idx = self._operation_index_at_image_point(x, y)
+            op_idx = self._index_at_image_point(self.operations, x, y)
             if op_idx is not None:
                 self._load_operation_into_study(op_idx)
                 return
@@ -2976,7 +2911,7 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
             )
             return
 
-        idx = self._operation_index_at_image_point(x, y)
+        idx = self._index_at_image_point(self.operations, x, y)
         if idx is None:
             # Clique em área livre: em vez de só limpar a seleção, tenta achar o
             # tabuleiro que está embaixo do cursor (§38).
@@ -3454,17 +3389,13 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
             return
 
         total = len(self.operations)
-        progress = QtWidgets.QProgressDialog(
-            f"Exportando {total} diagrama(s)...", "Cancelar", 0, total, self
+        self._diagram_export_progress = open_progress(
+            self,
+            "Exportar diagramas",
+            f"Exportando {total} diagrama(s)...",
+            total,
+            self._cancel_diagram_export,
         )
-        progress.setWindowTitle("Exportar diagramas")
-        # Mesmo cuidado do PDF: o ciclo de vida do diálogo é nosso, senão cancelar
-        # deixaria a thread órfã.
-        progress.setAutoClose(False)
-        progress.setAutoReset(False)
-        progress.setValue(0)
-        progress.canceled.connect(self._cancel_diagram_export)
-        self._diagram_export_progress = progress
 
         worker = DiagramExportWorker(
             self.operations,
@@ -3532,30 +3463,23 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         return (fmt, size, True)
 
     def _cancel_diagram_export(self) -> None:
-        if self._diagram_export_worker is not None:
-            self._diagram_export_worker.cancel()
-        if self._diagram_export_progress is not None:
-            self._diagram_export_progress.setLabelText(
-                "Parando... os diagramas já gravados serão mantidos."
-            )
+        request_stop(
+            self._diagram_export_worker,
+            self._diagram_export_progress,
+            "Parando... os diagramas já gravados serão mantidos.",
+        )
 
     def _on_diagram_export_progress(self, done: int, total: int) -> None:
-        if self._diagram_export_progress is None:
-            return
-        self._diagram_export_progress.setMaximum(max(1, total))
-        self._diagram_export_progress.setValue(done)
-        self._diagram_export_progress.setLabelText(
-            f"Exportando diagramas... {done} de {total}"
+        show_progress(
+            self._diagram_export_progress,
+            done,
+            total,
+            f"Exportando diagramas... {done} de {total}",
         )
 
     def _finish_diagram_export(self) -> None:
-        if self._diagram_export_progress is not None:
-            self._diagram_export_progress.close()
-            self._diagram_export_progress = None
-        if self._diagram_export_worker is not None:
-            self._diagram_export_worker.wait()
-            self._diagram_export_worker.deleteLater()
-            self._diagram_export_worker = None
+        release_job(self._diagram_export_worker, self._diagram_export_progress)
+        self._diagram_export_worker = self._diagram_export_progress = None
 
     def _on_diagram_export_done(self, written: int, failures: int, index_path: str) -> None:
         self._finish_diagram_export()
@@ -3978,17 +3902,9 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
 
         # A gravacao roda num worker: um livro grande com centenas de diagramas
         # levava dezenas de segundos com a janela congelada (Sprint 5.1).
-        progress = QtWidgets.QProgressDialog("Exportando PDF...", "Cancelar", 0, 0, self)
-        progress.setWindowTitle("Exportar PDF")
-        progress.setWindowModality(QtCore.Qt.WindowModal)
-        progress.setMinimumDuration(0)
-        # O ciclo de vida do dialogo e nosso: ele so fecha quando o worker
-        # confirmar que terminou, senao um cancelamento deixaria a thread orfa.
-        progress.setAutoClose(False)
-        progress.setAutoReset(False)
-        progress.setValue(0)
-        progress.canceled.connect(self._cancel_export)
-        self._export_progress = progress
+        self._export_progress = open_progress(
+            self, "Exportar PDF", "Exportando PDF...", 0, self._cancel_export
+        )
 
         worker = ExportWorker(
             self.current_pdf_path,
@@ -4009,26 +3925,16 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         worker.start()
 
     def _cancel_export(self) -> None:
-        if self._export_worker is not None:
-            self._export_worker.cancel()
-        if self._export_progress is not None:
-            self._export_progress.setLabelText("Cancelando a exportação...")
+        request_stop(self._export_worker, self._export_progress, "Cancelando a exportação...")
 
     def _on_export_progress(self, done: int, total: int) -> None:
-        if self._export_progress is None:
-            return
-        self._export_progress.setMaximum(max(1, total))
-        self._export_progress.setValue(done)
-        self._export_progress.setLabelText(f"Exportando PDF... página {done} de {total}")
+        show_progress(
+            self._export_progress, done, total, f"Exportando PDF... página {done} de {total}"
+        )
 
     def _finish_export(self) -> None:
-        if self._export_progress is not None:
-            self._export_progress.close()
-            self._export_progress = None
-        if self._export_worker is not None:
-            self._export_worker.wait()
-            self._export_worker.deleteLater()
-            self._export_worker = None
+        release_job(self._export_worker, self._export_progress)
+        self._export_worker = self._export_progress = None
 
     def _on_export_done(self, out_path: str) -> None:
         self._finish_export()

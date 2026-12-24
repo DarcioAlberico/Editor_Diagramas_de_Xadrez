@@ -32,6 +32,7 @@ from typing import Optional
 from PySide6 import QtCore, QtWidgets
 
 from . import legality
+from .background_job import open_progress, release_job, request_stop
 from .fen import extract_piece_placement, normalize_piece_placement, validate_piece_placement
 from .logging_config import get_logger
 from .pdf_service import crop_from_rendered_page
@@ -393,23 +394,13 @@ class RecognitionMixin:
             "max_area_ratio": 0.50,
         }
 
-        progress = QtWidgets.QProgressDialog(
-            "Reconhecendo diagramas no PDF inteiro...",
-            "Cancelar",
-            0,
-            remaining_pages,
+        self._ocr_progress = open_progress(
             self,
+            "OCR em lote",
+            "Reconhecendo diagramas no PDF inteiro...",
+            remaining_pages,
+            self._cancel_batch_ocr,
         )
-        progress.setWindowTitle("OCR em lote")
-        progress.setWindowModality(QtCore.Qt.WindowModal)
-        progress.setMinimumDuration(0)
-        # O ciclo de vida do dialogo e nosso: ele so fecha quando o worker
-        # confirmar que terminou, senao um cancelamento deixaria a thread orfa.
-        progress.setAutoClose(False)
-        progress.setAutoReset(False)
-        progress.setValue(0)
-        progress.canceled.connect(self._cancel_batch_ocr)
-        self._ocr_progress = progress
 
         worker = BatchOcrWorker(
             self.current_pdf_path,
@@ -430,10 +421,9 @@ class RecognitionMixin:
         worker.start()
 
     def _cancel_batch_ocr(self) -> None:
-        if self._ocr_worker is not None:
-            self._ocr_worker.cancel()
-        if self._ocr_progress is not None:
-            self._ocr_progress.setLabelText("Cancelando após a página atual...")
+        request_stop(
+            self._ocr_worker, self._ocr_progress, "Cancelando após a página atual..."
+        )
 
     def _on_batch_ocr_progress(self, page_num: int, total: int) -> None:
         if self._ocr_progress is None:
@@ -509,13 +499,8 @@ class RecognitionMixin:
         auto_apply = batch["auto_apply"]
         added_count = batch["added"]
 
-        if self._ocr_progress is not None:
-            self._ocr_progress.close()
-            self._ocr_progress = None
-        if self._ocr_worker is not None:
-            self._ocr_worker.wait()
-            self._ocr_worker.deleteLater()
-            self._ocr_worker = None
+        release_job(self._ocr_worker, self._ocr_progress)
+        self._ocr_worker = self._ocr_progress = None
 
         # Pela página em que parou, e não por `canceled`: um motor que não constrói
         # também para antes do fim, e era anunciado como lote concluído (§61).

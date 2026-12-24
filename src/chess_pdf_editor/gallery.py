@@ -461,7 +461,6 @@ class GalleryDialog(RenderWorkerMixin, DiagramFieldsMixin, QtWidgets.QDialog):
 
         bar = QtWidgets.QWidget()
         bar.setLayout(row)
-        self.filter_bar = bar
         return bar
 
     def _clear_filter(self) -> None:

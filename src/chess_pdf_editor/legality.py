@@ -215,10 +215,6 @@ def is_impossible(piece_placement: str, side_to_move: str = "w") -> bool:
     return any(finding.impossible for finding in audit(piece_placement, side_to_move))
 
 
-def has_findings(piece_placement: str, side_to_move: str = "w") -> bool:
-    return bool(audit(piece_placement, side_to_move))
-
-
 def labels(findings: Iterable[Finding], skip_codes: Iterable[str] = ()) -> list[str]:
     """Textos prontos, opcionalmente sem os códigos que outra lista já cobre."""
     skip = set(skip_codes)

@@ -56,7 +56,7 @@ def test_study_imports_variations_and_subvariations():
     game.load_pgn("1. e4 ( 1. d4 d5 ) e5 ( 1... c5 ( 1... e6 ) ) 2. Nf3 *")
 
     assert game.san_line() == ["e4", "e5", "Nf3"]
-    assert game.goto_ply(2) is True
+    assert game.goto_path("e2e4|e7e5") is True
     assert game.select_sibling_variation(1) is True
     assert game.san_line() == ["e4", "c5"]
 
@@ -149,7 +149,7 @@ def test_study_custom_start_fen_black_to_move_accepts_black_first_move():
     assert game.board.turn == chess.WHITE
 
 
-def test_study_san_and_goto_ply():
+def test_study_san_and_goto_path():
     game = StudyGame()
     game.push_move(chess.Move.from_uci("e2e4"))
     game.push_move(chess.Move.from_uci("c7c5"))
@@ -157,10 +157,12 @@ def test_study_san_and_goto_ply():
 
     assert game.san_line() == ["e4", "c5", "Nf3"]
     assert game.cursor == 3
-    assert game.goto_ply(1) is True
+    assert game.goto_path("e2e4") is True
     assert game.cursor == 1
     assert game.last_move() == chess.Move.from_uci("e2e4")
-    assert game.goto_ply(999) is True
+    assert game.goto_path("e2e4|c7c5|g1f3") is True
+    assert game.cursor == 3
+    assert game.goto_path("e2e4|h7h5") is False
     assert game.cursor == 3
 
 
@@ -233,7 +235,7 @@ def test_study_pgn_keeps_comments_for_multiple_moves():
     game.push_move(chess.Move.from_uci("e2e4"))
     game.push_move(chess.Move.from_uci("e7e5"))
     game.push_move(chess.Move.from_uci("g1f3"))
-    game.goto_ply(1)
+    game.goto_path("e2e4")
 
     pgn = game.to_pgn(
         move_comments={

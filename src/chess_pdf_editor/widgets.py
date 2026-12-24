@@ -1060,15 +1060,16 @@ class BoardEditorWidget(QtWidgets.QWidget):
                 "QPushButton:hover { border-color: #1f6feb; }"
             )
 
-    def _set_cell_from_palette(self, row: int, col: int) -> None:
-        self._matrix[row][col] = self._active_piece
+    def _set_cell(self, row: int, col: int, piece: str) -> None:
+        self._matrix[row][col] = piece
         self.refresh_ui()
         self.board_changed.emit(self.piece_placement())
 
+    def _set_cell_from_palette(self, row: int, col: int) -> None:
+        self._set_cell(row, col, self._active_piece)
+
     def _clear_cell(self, row: int, col: int) -> None:
-        self._matrix[row][col] = "."
-        self.refresh_ui()
-        self.board_changed.emit(self.piece_placement())
+        self._set_cell(row, col, ".")
 
     @staticmethod
     def _cell_style(row: int, col: int) -> str:
