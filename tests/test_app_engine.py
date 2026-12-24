@@ -271,6 +271,28 @@ def test_a_batch_whose_engine_refuses_to_build_still_finishes(
     assert main_window._ocr_progress is None, "o dialogo de progresso ficou na tela"
 
 
+def test_an_aborted_batch_says_why_and_keeps_the_resume_page(
+    main_window, qapp, tmp_path, monkeypatch, no_modals
+) -> None:
+    """Dizia "concluído" e zerava a retomada: 400 páginas para refazer (§61)."""
+    from chess_pdf_editor import workers as workers_module
+
+    _open(main_window, tmp_path, pages=3)
+    main_window.ocr_full_next_page = 2
+
+    def _refuse(mode, endpoint=None, model_path=None, **kwargs):
+        raise RuntimeError("motor local indisponivel")
+
+    monkeypatch.setattr(workers_module, "make_engine", _refuse)
+    main_window._recognize_full_pdf()
+    assert process_until(qapp, lambda: main_window._ocr_worker is None)
+
+    assert main_window.ocr_full_next_page == 2
+    mensagem = main_window.statusBar().currentMessage()
+    assert "concluído" not in mensagem
+    assert "motor local indisponivel" in mensagem
+
+
 # ---------------------------------------------------------------------------
 # Procedencia da leitura (§59.17.2)
 # ---------------------------------------------------------------------------

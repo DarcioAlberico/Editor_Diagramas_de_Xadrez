@@ -129,3 +129,53 @@ def test_empty_image_fails_before_any_request(monkeypatch) -> None:
     monkeypatch.setattr(ocr_api.requests, "post", _should_not_be_called)
     with pytest.raises(OcrApiError):
         OcrApiClient(endpoint="https://fake/predict").predict(b"")
+
+
+# ---------------------------------------------------------------------------
+# Resposta fora do formato (§61)
+# ---------------------------------------------------------------------------
+
+BOA = {"id": "ok", "status": 200, "results": [{"fen": "8/8/8/4k3/8/8/4K3/8"}]}
+
+
+def _respostas(monkeypatch, *payloads) -> None:
+    fila = list(payloads)
+    monkeypatch.setattr(ocr_api.requests, "post", lambda *a, **k: _FakeResponse(fila.pop(0)))
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [],
+        None,
+        "erro",
+        {"results": None},
+        {"results": {"fen": "8/8/8/8/8/8/8/8"}},
+        {"results": ["8/8/8/8/8/8/8/8"]},
+        {"results": [{"xc": 0.5}]},
+        {"results": [{"fen": "isto nao e uma fen"}]},
+        {"results": [{"fen": "8/8/8/4k3/8/8/4K3/8", "xc": "meio"}]},
+        {"results": [{"fen": "8/8/8/4k3/8/8/4K3/8", "width": float("inf")}]},
+    ],
+)
+def test_a_malformed_answer_tries_the_next_endpoint(monkeypatch, clean_env, payload) -> None:
+    """200 com corpo estranho é falha do serviço, e não do programa."""
+    _respostas(monkeypatch, payload, BOA)
+    assert OcrApiClient().predict(b"png-bytes").request_id == "ok"
+
+    _respostas(monkeypatch, payload)
+    with pytest.raises(OcrApiError):
+        OcrApiClient(endpoint="https://fake/predict").predict(b"png-bytes")
+
+
+def test_one_bad_reading_does_not_cost_the_good_ones(monkeypatch) -> None:
+    """Sem FEN o item virava um tabuleiro vazio, pronto para apagar o diagrama."""
+    _respostas(monkeypatch, {**BOA, "results": [{"xc": 0.1}, *BOA["results"]]})
+    prediction = OcrApiClient(endpoint="https://fake/predict").predict(b"png-bytes")
+    assert [r.fen for r in prediction.results] == ["8/8/8/4k3/8/8/4K3/8"]
+
+
+def test_a_page_without_boards_is_an_answer(monkeypatch) -> None:
+    _respostas(monkeypatch, {"id": "x", "status": "ok", "results": []})
+    prediction = OcrApiClient(endpoint="https://fake/predict").predict(b"png-bytes")
+    assert (prediction.results, prediction.status) == ([], 0)

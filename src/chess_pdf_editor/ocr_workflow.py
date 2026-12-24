@@ -386,6 +386,7 @@ class RecognitionMixin:
             "skipped_too_large": 0,
             "pages_with_hits": 0,
             "errors": 0,
+            "last_error": "",
             "style": self._current_style_proposal(),
             "side_to_move": side_to_move,
             "fullmove_number": fullmove_number,
@@ -445,6 +446,7 @@ class RecognitionMixin:
 
     def _on_batch_ocr_page_failed(self, page_num: int, message: str) -> None:
         self._ocr_batch["errors"] += 1
+        self._ocr_batch["last_error"] = message
         logger.warning("OCR em lote falhou na página %d: %s", page_num + 1, message)
 
     def _on_batch_ocr_page_done(self, page_num: int, detections: list) -> None:
@@ -515,10 +517,10 @@ class RecognitionMixin:
             self._ocr_worker.deleteLater()
             self._ocr_worker = None
 
-        if canceled:
-            self.ocr_full_next_page = max(0, min(int(next_page), total_pages - 1))
-        else:
-            self.ocr_full_next_page = 0
+        # Pela página em que parou, e não por `canceled`: um motor que não constrói
+        # também para antes do fim, e era anunciado como lote concluído (§61).
+        stopped = int(next_page) < total_pages
+        self.ocr_full_next_page = int(next_page) if stopped else 0
 
         self._refresh_operations_list()
         self._refresh_candidates_list()
@@ -534,7 +536,7 @@ class RecognitionMixin:
         if added_count:
             # Cancelado grava igual, e é o caso que mais importa: quem para o lote
             # na página 400 tem 400 páginas de trabalho para não perder.
-            ultima = self.ocr_full_next_page if canceled else total_pages
+            ultima = int(next_page)
             gravado = self._save_recognition_snapshot(
                 RunInfo(
                     origem=KIND_BOOK,
@@ -551,12 +553,13 @@ class RecognitionMixin:
 
         label = "aplicadas" if auto_apply else "candidatos"
         status = (
-            f"OCR em lote concluído. {label}={added_count}, ignoradas={batch['skipped']}, "
+            f"OCR em lote {'interrompido' if stopped else 'concluído'}. {label}={added_count}, ignoradas={batch['skipped']}, "
             f"grandes_descartadas={batch['skipped_too_large']}, "
             f"páginas com detecção={batch['pages_with_hits']}, falhas={batch['errors']}"
         )
-        if canceled:
-            status += f" (cancelado pelo usuário; retomada na página {self.ocr_full_next_page + 1})"
+        if stopped:
+            motivo = "cancelado pelo usuário" if canceled else batch["last_error"]
+            status += f" ({motivo}; retomada na página {self.ocr_full_next_page + 1})"
         status += gravado
         if not auto_apply and added_count:
             status += ". Confira os candidatos antes de aplicar."

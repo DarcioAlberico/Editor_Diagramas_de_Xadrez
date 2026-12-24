@@ -206,10 +206,23 @@ def erase_signature(op: EraseOperation) -> tuple:
     )
 
 
+def _open_document(pdf_path: str) -> fitz.Document:
+    """Abre um PDF que dá para ler.
+
+    O PyMuPDF abre um arquivo trancado sem reclamar e só falha ao desenhar a página.
+    Descobrir ali era tarde: a janela já tinha trocado de livro (§61).
+    """
+    doc = fitz.open(pdf_path)
+    if doc.needs_pass:
+        doc.close()
+        raise ValueError("PDF protegido por senha. Remova a senha antes de abrir.")
+    return doc
+
+
 class PdfService:
     def __init__(self, pdf_path: str) -> None:
         self.pdf_path = str(pdf_path)
-        self.doc = fitz.open(self.pdf_path)
+        self.doc = _open_document(self.pdf_path)
         self._preview_doc: Optional[fitz.Document] = None
         self._preview_signature: Optional[tuple] = None
 
@@ -1029,7 +1042,7 @@ def apply_operations_to_pdf(
     if not in_path.exists():
         raise FileNotFoundError(f"PDF de entrada não encontrado: {input_pdf}")
 
-    doc = fitz.open(str(in_path))
+    doc = _open_document(str(in_path))
     try:
         page_ops: dict[int, list[OverlayOperation]] = defaultdict(list)
         page_erases: dict[int, list[EraseOperation]] = defaultdict(list)
