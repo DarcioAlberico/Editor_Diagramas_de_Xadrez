@@ -45,7 +45,13 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from .logging_config import get_logger
 from .pdf_service import PdfService
 from .theme import DESTRUCTIVE_BUTTON_STYLE
-from .types import EraseOperation, OverlayOperation, Rect
+from .types import (
+    MAX_BORDER_WIDTH_PT,
+    MAX_FULLMOVE_NUMBER,
+    EraseOperation,
+    OverlayOperation,
+    Rect,
+)
 
 logger = get_logger("gallery")
 
@@ -569,7 +575,7 @@ class GalleryDialog(QtWidgets.QDialog):
         self.side_combo.currentIndexChanged.connect(self._apply_footer_to_entry)
 
         self.move_spin = QtWidgets.QSpinBox()
-        self.move_spin.setRange(1, 9999)
+        self.move_spin.setRange(1, MAX_FULLMOVE_NUMBER)
         self.move_spin.valueChanged.connect(self._apply_footer_to_entry)
 
         # Três estados, como o campo do modelo: "Padrão" é o que deixa a opção
@@ -581,7 +587,7 @@ class GalleryDialog(QtWidgets.QDialog):
         self.lichess_combo.currentIndexChanged.connect(self._apply_footer_to_entry)
 
         self.border_spin = QtWidgets.QDoubleSpinBox()
-        self.border_spin.setRange(0.0, 10.0)
+        self.border_spin.setRange(0.0, MAX_BORDER_WIDTH_PT)
         self.border_spin.setSingleStep(0.25)
         self.border_spin.setSuffix(" pt")
         self.border_spin.valueChanged.connect(self._apply_footer_to_entry)

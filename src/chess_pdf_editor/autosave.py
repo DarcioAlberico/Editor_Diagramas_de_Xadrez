@@ -71,6 +71,17 @@ def autosave_path_for_pdf(pdf_path: str, base_dir: Optional[Path] = None) -> Pat
     return directory / f"{_safe_stem(resolved.stem)}-{digest}{AUTOSAVE_SUFFIX}"
 
 
+def set_aside_previous(path: Path) -> None:
+    """Tira do caminho um autosave que esta sessão não abriu.
+
+    O nome é derivado do PDF, então abrir o mesmo livro sem recuperar o trabalho
+    antigo faz a primeira gravação nova cair em cima dele. A cópia posta de lado é o
+    que separa "recusei a oferta" de "perdi o trabalho".
+    """
+    if path.exists():
+        os.replace(path, path.with_suffix(".anterior.json"))
+
+
 def is_autosave_path(path: str) -> bool:
     return str(path).endswith(AUTOSAVE_SUFFIX)
 

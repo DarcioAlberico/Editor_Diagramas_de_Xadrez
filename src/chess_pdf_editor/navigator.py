@@ -58,7 +58,12 @@ from .gallery import KIND_OPERATION, GalleryItem, GalleryWorker, build_items
 from .logging_config import get_logger
 from .pdf_service import operation_full_fen, operation_lichess_url, wants_lichess_link
 from .theme import PRIMARY_BUTTON_STYLE, SECTION_STYLE, warning_text_color
-from .types import EraseOperation, OverlayOperation
+from .types import (
+    MAX_BORDER_WIDTH_PT,
+    MAX_FULLMOVE_NUMBER,
+    EraseOperation,
+    OverlayOperation,
+)
 from .widgets import BeforeAfterWidget
 
 logger = get_logger("navigator")
@@ -225,7 +230,7 @@ class DiagramNavigatorDialog(QtWidgets.QDialog):
         self.side_combo.currentIndexChanged.connect(self._apply_fields_to_entry)
 
         self.move_spin = QtWidgets.QSpinBox()
-        self.move_spin.setRange(1, 9999)
+        self.move_spin.setRange(1, MAX_FULLMOVE_NUMBER)
         self.move_spin.setToolTip("Número do lance impresso no livro")
         self.move_spin.valueChanged.connect(self._apply_fields_to_entry)
 
@@ -238,7 +243,7 @@ class DiagramNavigatorDialog(QtWidgets.QDialog):
         self.lichess_combo.currentIndexChanged.connect(self._apply_fields_to_entry)
 
         self.border_spin = QtWidgets.QDoubleSpinBox()
-        self.border_spin.setRange(0.0, 10.0)
+        self.border_spin.setRange(0.0, MAX_BORDER_WIDTH_PT)
         self.border_spin.setSingleStep(0.25)
         self.border_spin.setSuffix(" pt")
         self.border_spin.valueChanged.connect(self._apply_fields_to_entry)

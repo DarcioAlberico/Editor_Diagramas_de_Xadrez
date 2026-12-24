@@ -5,6 +5,13 @@ from typing import Optional
 
 Rect = tuple[float, float, float, float]
 
+# Limites dos campos de um diagrama. Quatro janelas editam estes valores, e uma
+# delas com um teto menor regrava **cortado** o que outra aceitou: a janela principal
+# parava em 500 lances e 30 pt, a galeria e o navegador em 10 pt de borda (§61).
+MAX_FULLMOVE_NUMBER = 9999
+MAX_PADDING_PT = 40.0
+MAX_BORDER_WIDTH_PT = 12.0
+
 
 @dataclass
 class OcrBoardResult:

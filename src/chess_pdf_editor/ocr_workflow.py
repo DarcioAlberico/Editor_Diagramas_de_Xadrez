@@ -25,6 +25,7 @@ contrato executável — é o que um leitor precisa saber antes de mexer aqui.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
@@ -55,14 +56,15 @@ _JANELA_REQUER = (
     "operations", "candidates", "ocr_full_next_page",
     # widgets
     "page_widget", "board_editor", "fen_edit", "candidates_list", "candidates_label",
-    "candidates_section", "auto_apply_check", "op_border_spin",
+    "candidates_section", "auto_apply_check",
     "candidates_only_uncertain", "candidates_threshold_spin", "candidates_worst_first",
     "save_recognition_json_check",
     "btn_apply_candidate", "btn_discard_candidate",
     "btn_apply_all_candidates", "btn_discard_all_candidates",
     # colaboração
     "_commit_history", "_refresh_page_overlays", "_schedule_preview_refresh",
-    "_update_edit_context_state", "_current_whiteout_padding", "_current_fen_defaults",
+    "_update_edit_context_state", "_current_style_proposal", "_current_fen_defaults",
+    "_new_operation", "_mark_project_dirty",
     "_sync_candidates_tab",
     "_make_engine", "_confirm_remote_upload", "_engine_mode", "_local_model_path",
     "_ocr_endpoint", "_draft_operation", "_anchor_from_selection", "_set_position_anchor",
@@ -198,23 +200,7 @@ class RecognitionMixin:
                 rect_img,
                 self.current_render.matrix,
             )
-            pad_left, pad_top, pad_right, pad_bottom = self._current_whiteout_padding()
-            side_to_move, fullmove_number = self._current_fen_defaults()
-            op = OverlayOperation(
-                page_num=self.current_page,
-                rect_pdf=rect_pdf,
-                fen=piece_placement,
-                side_to_move=side_to_move,
-                fullmove_number=fullmove_number,
-                source="ocr-page",
-                confidence=result.confidence,
-                whiteout_padding_pt=(pad_left + pad_top + pad_right + pad_bottom) / 4.0,
-                whiteout_padding_left_pt=pad_left,
-                whiteout_padding_top_pt=pad_top,
-                whiteout_padding_right_pt=pad_right,
-                whiteout_padding_bottom_pt=pad_bottom,
-                border_width_pt=float(self.op_border_spin.value()),
-            )
+            op = self._new_operation(rect_pdf, piece_placement, "ocr-page", result.confidence)
             if self._has_similar_operation(op):
                 skipped_count += 1
                 continue
@@ -390,7 +376,6 @@ class RecognitionMixin:
 
         # Congelado no inicio do lote: mudar o estilo no meio da execucao nao
         # pode fazer metade das deteccoes sair com outro padding.
-        pad_left, pad_top, pad_right, pad_bottom = self._current_whiteout_padding()
         side_to_move, fullmove_number = self._current_fen_defaults()
         self._ocr_batch = {
             "auto_apply": self.auto_apply_check.isChecked(),
@@ -401,10 +386,9 @@ class RecognitionMixin:
             "skipped_too_large": 0,
             "pages_with_hits": 0,
             "errors": 0,
-            "padding": (pad_left, pad_top, pad_right, pad_bottom),
+            "style": self._current_style_proposal(),
             "side_to_move": side_to_move,
             "fullmove_number": fullmove_number,
-            "border_width_pt": float(self.op_border_spin.value()),
             "max_area_ratio": 0.50,
         }
 
@@ -468,7 +452,6 @@ class RecognitionMixin:
             return
         batch = self._ocr_batch
         batch["pages_with_hits"] += 1
-        pad_left, pad_top, pad_right, pad_bottom = batch["padding"]
         auto_apply = batch["auto_apply"]
         touches_current_page = False
 
@@ -494,13 +477,8 @@ class RecognitionMixin:
                 fullmove_number=batch["fullmove_number"],
                 source="ocr-auto",
                 confidence=detection.confidence,
-                whiteout_padding_pt=(pad_left + pad_top + pad_right + pad_bottom) / 4.0,
-                whiteout_padding_left_pt=pad_left,
-                whiteout_padding_top_pt=pad_top,
-                whiteout_padding_right_pt=pad_right,
-                whiteout_padding_bottom_pt=pad_bottom,
-                border_width_pt=batch["border_width_pt"],
             )
+            batch["style"].apply_in_place(op)
             if self._has_similar_operation(op):
                 batch["skipped"] += 1
                 continue
@@ -511,6 +489,9 @@ class RecognitionMixin:
                 op.source = "ocr-auto-candidato"
                 self.candidates.append(op)
             batch["added"] += 1
+            # Ja e trabalho: sem isto o autosave so via o lote depois da ultima pagina,
+            # e uma queda no meio levava tudo (§61).
+            self._mark_project_dirty()
             if op.page_num == self.current_page:
                 touches_current_page = True
 
@@ -777,6 +758,7 @@ class RecognitionMixin:
         if not (0 <= idx < len(self.candidates)) or not self.pdf_service:
             return
         candidate = self.candidates[idx]
+        self._last_ocr_result = None
         self.current_page = min(max(0, candidate.page_num), self.pdf_service.page_count - 1)
         self._render_current_page()
         if self.current_render:
@@ -820,7 +802,15 @@ class RecognitionMixin:
             and draft.page_num == candidate.page_num
             and self._rect_iou(draft.rect_pdf, candidate.rect_pdf) >= 0.40
         ):
-            applied = draft
+            # A tela manda na posicao e no estilo; o que ela nao mostra — de onde a
+            # leitura veio, a escolha de link — continua sendo do candidato (§61).
+            untouched = draft.fen == candidate.fen
+            applied = replace(
+                draft,
+                source=candidate.source if untouched else "manual",
+                confidence=candidate.confidence if untouched else None,
+                include_lichess_link=candidate.include_lichess_link,
+            )
         self.operations.append(applied)
         del self.candidates[idx]
         self._refresh_operations_list()

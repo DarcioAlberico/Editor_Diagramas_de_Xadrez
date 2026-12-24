@@ -36,7 +36,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .gallery import GalleryItem, GalleryWorker, build_items, compose_pair
 from .logging_config import get_logger
-from .types import EraseOperation, OverlayOperation
+from .types import MAX_BORDER_WIDTH_PT, MAX_PADDING_PT, EraseOperation, OverlayOperation
 
 logger = get_logger("style_batch")
 
@@ -226,11 +226,11 @@ class StyleBatchDialog(QtWidgets.QDialog):
     def _build_spins(self, base: StyleProposal) -> dict[str, QtWidgets.QDoubleSpinBox]:
         spins: dict[str, QtWidgets.QDoubleSpinBox] = {}
         specs = (
-            ("padding_left_pt", "Padding esq.", 0.0, 40.0, 0.5, 1, base.padding_left_pt),
-            ("padding_top_pt", "Padding topo", 0.0, 40.0, 0.5, 1, base.padding_top_pt),
-            ("padding_right_pt", "Padding dir.", 0.0, 40.0, 0.5, 1, base.padding_right_pt),
-            ("padding_bottom_pt", "Padding base", 0.0, 40.0, 0.5, 1, base.padding_bottom_pt),
-            ("border_width_pt", "Borda", 0.0, 12.0, 0.25, 2, base.border_width_pt),
+            ("padding_left_pt", "Padding esq.", 0.0, MAX_PADDING_PT, 0.5, 1, base.padding_left_pt),
+            ("padding_top_pt", "Padding topo", 0.0, MAX_PADDING_PT, 0.5, 1, base.padding_top_pt),
+            ("padding_right_pt", "Padding dir.", 0.0, MAX_PADDING_PT, 0.5, 1, base.padding_right_pt),
+            ("padding_bottom_pt", "Padding base", 0.0, MAX_PADDING_PT, 0.5, 1, base.padding_bottom_pt),
+            ("border_width_pt", "Borda", 0.0, MAX_BORDER_WIDTH_PT, 0.25, 2, base.border_width_pt),
         )
         for name, _label, low, high, step, decimals, value in specs:
             spin = QtWidgets.QDoubleSpinBox()

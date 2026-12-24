@@ -13,6 +13,7 @@ from .autosave import (
     MIN_INTERVAL_SEC,
     autosave_path_for_pdf,
     is_autosave_path,
+    set_aside_previous,
     write_project_atomically,
 )
 from .diagram_export import (
@@ -75,7 +76,16 @@ from .theme import (
     is_dark_theme,
     warning_text_color,
 )
-from .types import EraseOperation, OcrBoardResult, OverlayOperation, StudyPosition
+from .types import (
+    MAX_BORDER_WIDTH_PT,
+    MAX_FULLMOVE_NUMBER,
+    MAX_PADDING_PT,
+    EraseOperation,
+    OcrBoardResult,
+    OverlayOperation,
+    Rect,
+    StudyPosition,
+)
 from .widgets import BeforeAfterWidget, BoardEditorWidget, SelectablePageWidget, board_transform_icon
 from .workers import BatchOcrWorker, DiagramExportWorker, ExportWorker
 
@@ -144,14 +154,16 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         # dentro do StudyBoardWidget.
         self.history = ChangeHistory()
         self._restoring_history = False
-        # Mudanca de padding/borda vem em rajada (cada passo do spinbox e um
-        # sinal); um unico commit atrasado vira uma entrada so no historico.
-        self._style_history_timer = QtCore.QTimer(self)
-        self._style_history_timer.setSingleShot(True)
-        self._style_history_timer.setInterval(600)
-        self._style_history_timer.timeout.connect(
-            lambda: self._commit_history("Aparência das substituições")
-        )
+        # Campo numerico muda em rajada (cada passo do spinbox e um sinal); um unico
+        # commit atrasado vira uma entrada so no historico. Quem fecha, desfaz ou
+        # troca de livro entrega o que estiver pendente antes (`_flush_history`).
+        self._pending_history_label = ""
+        self._history_timer = QtCore.QTimer(self)
+        self._history_timer.setSingleShot(True)
+        self._history_timer.setInterval(600)
+        self._history_timer.timeout.connect(self._flush_history)
+        # O que a galeria e o navegador abertos estao mostrando.
+        self._bound_diagrams: list[OverlayOperation] = []
 
         # Autosave (Sprint 5.3).
         self._autosave_path: Optional[str] = None
@@ -298,7 +310,7 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
             lambda checked: self.settings.setValue("include_lichess_link", bool(checked))
         )
         self.include_lichess_link_check.toggled.connect(
-            lambda checked: self._schedule_preview_refresh(immediate=True)
+            lambda checked: self._on_project_option_changed()
         )
 
         # As coordenadas do diagrama ORIGINAL (a-h/1-8) ficam fora do whiteout e
@@ -318,7 +330,7 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
             lambda checked: self.settings.setValue("erase_coordinates", bool(checked))
         )
         self.erase_coordinates_check.toggled.connect(
-            lambda checked: self._schedule_preview_refresh(immediate=True)
+            lambda checked: self._on_project_option_changed()
         )
 
         self.before_after = BeforeAfterWidget()
@@ -359,7 +371,7 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         self.fen_side_combo.addItem("Pretas", "b")
         self.fen_side_combo.currentIndexChanged.connect(self._on_fen_meta_changed)
         self.fen_move_spin = QtWidgets.QSpinBox()
-        self.fen_move_spin.setRange(1, 500)
+        self.fen_move_spin.setRange(1, MAX_FULLMOVE_NUMBER)
         self.fen_move_spin.setValue(1)
         self.fen_move_spin.valueChanged.connect(self._on_fen_meta_changed)
         self.study_positions_list = QtWidgets.QListWidget()
@@ -480,35 +492,35 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         self.btn_add = QtWidgets.QPushButton("Adicionar substituição")
         self.btn_add.clicked.connect(self._add_operation)
         self.pad_left_spin = QtWidgets.QDoubleSpinBox()
-        self.pad_left_spin.setRange(0.0, 30.0)
+        self.pad_left_spin.setRange(0.0, MAX_PADDING_PT)
         self.pad_left_spin.setSingleStep(0.5)
         self.pad_left_spin.setDecimals(1)
         self.pad_left_spin.setSuffix(" pt")
         self.pad_left_spin.setValue(1.5)
         self.pad_left_spin.valueChanged.connect(self._on_operation_style_changed)
         self.pad_top_spin = QtWidgets.QDoubleSpinBox()
-        self.pad_top_spin.setRange(0.0, 30.0)
+        self.pad_top_spin.setRange(0.0, MAX_PADDING_PT)
         self.pad_top_spin.setSingleStep(0.5)
         self.pad_top_spin.setDecimals(1)
         self.pad_top_spin.setSuffix(" pt")
         self.pad_top_spin.setValue(1.5)
         self.pad_top_spin.valueChanged.connect(self._on_operation_style_changed)
         self.pad_right_spin = QtWidgets.QDoubleSpinBox()
-        self.pad_right_spin.setRange(0.0, 30.0)
+        self.pad_right_spin.setRange(0.0, MAX_PADDING_PT)
         self.pad_right_spin.setSingleStep(0.5)
         self.pad_right_spin.setDecimals(1)
         self.pad_right_spin.setSuffix(" pt")
         self.pad_right_spin.setValue(1.5)
         self.pad_right_spin.valueChanged.connect(self._on_operation_style_changed)
         self.pad_bottom_spin = QtWidgets.QDoubleSpinBox()
-        self.pad_bottom_spin.setRange(0.0, 30.0)
+        self.pad_bottom_spin.setRange(0.0, MAX_PADDING_PT)
         self.pad_bottom_spin.setSingleStep(0.5)
         self.pad_bottom_spin.setDecimals(1)
         self.pad_bottom_spin.setSuffix(" pt")
         self.pad_bottom_spin.setValue(1.5)
         self.pad_bottom_spin.valueChanged.connect(self._on_operation_style_changed)
         self.op_border_spin = QtWidgets.QDoubleSpinBox()
-        self.op_border_spin.setRange(0.0, 12.0)
+        self.op_border_spin.setRange(0.0, MAX_BORDER_WIDTH_PT)
         self.op_border_spin.setSingleStep(0.25)
         self.op_border_spin.setDecimals(2)
         self.op_border_spin.setSuffix(" pt")
@@ -1462,7 +1474,6 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
         self._preview_timer.stop()
-        self._style_history_timer.stop()
         self._autosave_timer.stop()
 
         # Uma QThread destruida enquanto roda derruba o processo. Cancelar e
@@ -1511,9 +1522,8 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
                 self._diagram_export_worker.wait(1000)
         self._diagram_export_worker = None
 
-        # Autosave final: fechar a janela nunca pode custar o trabalho da sessao.
-        if self._autosave_dirty:
-            self._autosave_now(quiet=True)
+        # Fechar a janela nunca pode custar o trabalho da sessao.
+        self._save_pending_work()
 
         self._save_splitter_state(self.main_splitter, "main_splitter_state")
         self._save_splitter_state(self.right_vertical_splitter, "right_vertical_splitter_state")
@@ -1521,21 +1531,34 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         if self.study_dialog:
             self.study_dialog.close()
             self.study_dialog = None
-        if self.gallery_dialog:
-            # A galeria tem a sua própria QThread de miniaturas; `close()` a
-            # cancela e espera, pelo mesmo motivo do worker de OCR acima.
-            self.gallery_dialog.close()
-            self.gallery_dialog = None
-        if self.navigator_dialog:
-            # Mesma história, e mais uma: o `close()` do navegador entrega a
-            # edição pendente antes de sair (§54), então fechar o app no meio de
-            # um ajuste não custa o ajuste.
-            self.navigator_dialog.close()
-            self.navigator_dialog = None
         if self.pdf_service:
             self.pdf_service.close()
             self.pdf_service = None
         super().closeEvent(event)
+
+    def _close_diagram_windows(self) -> None:
+        """Fecha a galeria e o navegador: as `QThread` de render delas saem junto.
+
+        O navegador entrega a edição pendente ao fechar (§54), então isto tem de
+        rodar **antes** da gravação que promete guardá-la.
+        """
+        for dialog in (self.navigator_dialog, self.gallery_dialog):
+            if dialog is not None:
+                dialog.close()
+        self.navigator_dialog = None
+        self.gallery_dialog = None
+
+    def _save_pending_work(self) -> None:
+        """Leva ao disco o que a sessão ainda deve, antes de fechar ou trocar de livro.
+
+        A ordem é a regra (§61): primeiro as edições que ainda estão num campo —
+        do navegador e do histórico atrasado —, porque são elas que levantam
+        `_autosave_dirty`; só então a gravação.
+        """
+        self._close_diagram_windows()
+        self._flush_history()
+        if self._autosave_dirty:
+            self._autosave_now(quiet=True)
 
     def _open_gallery(self) -> None:
         """Grade com todos os diagramas do livro, antes e depois (§22.5).
@@ -1730,9 +1753,40 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         """
         if self._restoring_history:
             return
+        self._history_timer.stop()
+        self._pending_history_label = ""
         if self.history.commit(label, self.operations, self.erase_operations, self.candidates):
             self._mark_project_dirty()
         self._update_history_actions()
+        self._rebind_diagram_windows()
+
+    def _commit_history_soon(self, label: str) -> None:
+        """Um commit só para a rajada de sinais de um campo numérico."""
+        self._pending_history_label = label
+        self._history_timer.start()
+
+    def _flush_history(self) -> None:
+        """Entrega já o commit que estava esperando a rajada terminar."""
+        if self._pending_history_label:
+            self._commit_history(self._pending_history_label)
+
+    def _rebind_diagram_windows(self) -> None:
+        """Mantém a galeria e o navegador nos diagramas que a janela tem agora.
+
+        As duas identificam cada diagrama pela **posição** na lista. Remover ou
+        aplicar um candidato aqui deslocava todas as posições seguintes, e a
+        edição feita lá caía no vizinho do que estava na tela (§61). Compara
+        objetos, e não conteúdo: uma edição de campo não muda nenhuma posição e
+        não pode custar o render do livro inteiro.
+        """
+        diagrams = [*self.operations, *self.candidates]
+        bound = self._bound_diagrams
+        if len(diagrams) == len(bound) and all(a is b for a, b in zip(diagrams, bound)):
+            return
+        self._bound_diagrams = diagrams
+        for dialog in (self.navigator_dialog, self.gallery_dialog):
+            if dialog is not None:
+                dialog.rebind(self.operations, self.candidates, self.erase_operations)
 
     def _reset_history(self, label: str = "inicio") -> None:
         self.history.reset(self.operations, self.erase_operations, self.candidates, label=label)
@@ -1766,21 +1820,9 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
             self._refresh_page_overlays()
             self._update_edit_context_state()
             self._schedule_preview_refresh(immediate=True)
-            if self.navigator_dialog is not None:
-                # As três listas acima foram **substituídas**, não mutadas: as
-                # referências que o navegador guarda apontam agora para listas
-                # órfãs, e editar por elas gravaria num objeto que ninguém lê
-                # (§54). Reapontar é mais barato que fechar a janela na cara de
-                # quem só apertou Ctrl+Z.
-                self.navigator_dialog.rebind(
-                    self.operations, self.candidates, self.erase_operations
-                )
-            if self.gallery_dialog is not None:
-                # Pelo mesmo motivo, e a galeria tinha ficado de fora (§59.7): ela
-                # guarda as mesmas referências, e o rodapé dela edita por elas.
-                self.gallery_dialog.rebind(
-                    self.operations, self.candidates, self.erase_operations
-                )
+            # As listas acima foram **substituídas**, não mutadas: as referências que
+            # as outras janelas guardam apontam agora para listas órfãs (§54, §59.7).
+            self._rebind_diagram_windows()
         finally:
             self._restoring_history = False
         self._mark_project_dirty()
@@ -1792,6 +1834,7 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
             # No modo Estudo o Ctrl+Z pertence a linha de lances.
             self.study_panel._undo()
             return
+        self._flush_history()
         label = self.history.undo_label
         snapshot = self.history.undo()
         if snapshot is None:
@@ -1803,6 +1846,7 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         if self._is_study_mode():
             self.study_panel._redo()
             return
+        self._flush_history()
         snapshot = self.history.redo()
         if snapshot is None:
             self.statusBar().showMessage("Nada para refazer.")
@@ -1816,6 +1860,11 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
     def _mark_project_dirty(self) -> None:
         """Ha trabalho novo que ainda nao foi para o disco."""
         self._autosave_dirty = True
+
+    def _on_project_option_changed(self) -> None:
+        """Opção que o arquivo de projeto guarda: conta como trabalho pendente."""
+        self._mark_project_dirty()
+        self._schedule_preview_refresh(immediate=True)
 
     def _on_autosave_toggled(self, checked: bool) -> None:
         self.autosave_enabled = bool(checked)
@@ -1867,7 +1916,9 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         if not self.current_pdf_path:
             return None
         if self._autosave_path is None:
-            self._autosave_path = str(autosave_path_for_pdf(self.current_pdf_path))
+            path = autosave_path_for_pdf(self.current_pdf_path)
+            set_aside_previous(path)
+            self._autosave_path = str(path)
         return self._autosave_path
 
     def _start_autosave_timer(self) -> None:
@@ -2086,6 +2137,9 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         file_path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Abrir PDF", start_dir, "PDF (*.pdf)")
         if not file_path:
             return
+        self._save_pending_work()
+        if self._offer_autosave(file_path):
+            return
         try:
             self._open_pdf(file_path, clear_ops=True)
         except Exception as exc:
@@ -2098,6 +2152,27 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
                 "Não foi possível abrir o PDF",
                 f"{file_path}\n\n{exc}",
             )
+
+    def _offer_autosave(self, pdf_path: str) -> bool:
+        """Oferece continuar o trabalho salvo sozinho para este livro (§61).
+
+        Devolve se o livro já foi aberto por aqui. O autosave só voltava pela última
+        sessão: abrir outro livro no meio e voltar ao primeiro o mostrava vazio.
+        """
+        path = autosave_path_for_pdf(pdf_path)
+        if not path.exists():
+            return False
+        saved_at = QtCore.QDateTime.fromSecsSinceEpoch(int(path.stat().st_mtime))
+        answer = QtWidgets.QMessageBox.question(
+            self,
+            "Continuar de onde parou?",
+            f"Há trabalho salvo automaticamente para {Path(pdf_path).name}, de "
+            f"{saved_at.toString('dd/MM/yyyy HH:mm')}.\n\n"
+            "Sim recupera esse trabalho. Não abre o PDF sem alterações.",
+        )
+        if answer != QtWidgets.QMessageBox.Yes:
+            return False
+        return self._load_project_from_path(str(path), show_dialogs=True)
 
     def _remember_last_project_path(self, project_path: str) -> None:
         self.settings.setValue("last_project_path", project_path)
@@ -2173,19 +2248,10 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
             service.close()
             raise ValueError("PDF sem páginas: não há o que exibir nem editar.")
 
-        if self.navigator_dialog is not None:
-            # Outro livro, outras páginas: o navegador ficaria renderizando o
-            # caminho antigo e editando diagramas que não são mais do projeto.
-            self.navigator_dialog.close()
-            self.navigator_dialog = None
-        if self.gallery_dialog is not None:
-            # Cada palavra do comentário acima vale para a galeria, e ela ficou de
-            # fora quando foi escrito (§59.6). Ela guarda o caminho do PDF **e** as
-            # referências para as listas (§52.3): depois desta linha as miniaturas
-            # seriam do livro anterior e o rodapé editaria uma lista substituída por
-            # `[]` — sem erro nenhum, que é o pior jeito de uma edição sumir.
-            self.gallery_dialog.close()
-            self.gallery_dialog = None
+        # Fecha as janelas do livro anterior — que guardam o caminho do PDF e as
+        # listas dele (§54, §59.6) — e grava o que ele ainda devia ao disco. Tem de ser
+        # aqui, com `current_pdf_path` e `project_path` ainda sendo os dele.
+        self._save_pending_work()
         if self.pdf_service:
             self.pdf_service.close()
         self.pdf_service = service
@@ -2216,6 +2282,8 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
             # pertencia ao livro anterior.
             self._reset_history("abrir PDF")
             self.project_path = None
+            # A proxima sessao reabre este livro, e nao o projeto do anterior.
+            self.settings.remove("last_project_path")
             self._autosave_dirty = False
         self._start_autosave_timer()
         logger.info("PDF aberto: %s (%d páginas)", file_path, self.pdf_service.page_count)
@@ -2398,22 +2466,42 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         if not self._position_matches_selection(rect_pdf):
             return None
 
-        pad_left, pad_top, pad_right, pad_bottom = self._current_whiteout_padding()
+        return self._new_operation(rect_pdf, piece_placement, source="draft")
+
+    def _new_operation(
+        self,
+        rect_pdf: Rect,
+        piece_placement: str,
+        source: str,
+        confidence: Optional[float] = None,
+    ) -> OverlayOperation:
+        """Diagrama da página atual, com o estilo e a vez que estão no painel.
+
+        Se a área já tem um diagrama, a escolha de link dele vem junto: o painel não
+        mostra esse campo, e perdê-lo aqui seria desfazer em silêncio o que foi
+        decidido na galeria.
+        """
         side_to_move, fullmove_number = self._current_fen_defaults()
-        return OverlayOperation(
+        op = OverlayOperation(
             page_num=self.current_page,
             rect_pdf=rect_pdf,
             fen=piece_placement,
             side_to_move=side_to_move,
             fullmove_number=fullmove_number,
-            source="draft",
-            whiteout_padding_pt=(pad_left + pad_top + pad_right + pad_bottom) / 4.0,
-            whiteout_padding_left_pt=pad_left,
-            whiteout_padding_top_pt=pad_top,
-            whiteout_padding_right_pt=pad_right,
-            whiteout_padding_bottom_pt=pad_bottom,
-            border_width_pt=float(self.op_border_spin.value()),
+            source=source,
+            confidence=confidence,
         )
+        self._current_style_proposal().apply_in_place(op)
+        for existing in (*self.operations, *self.candidates):
+            if self._same_diagram(existing, op):
+                op.include_lichess_link = existing.include_lichess_link
+                break
+        return op
+
+    @classmethod
+    def _same_diagram(cls, a: OverlayOperation, b: OverlayOperation) -> bool:
+        """Os dois ocupam o mesmo lugar do livro — um substitui o outro."""
+        return a.page_num == b.page_num and cls._rect_iou(a.rect_pdf, b.rect_pdf) >= 0.80
 
     def _preview_operations(
         self,
@@ -2425,7 +2513,7 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
                 continue
             # Editar uma substituicao ja existente: o rascunho manda, para que a
             # previa reflita a edicao em andamento em vez da versao salva.
-            if draft is not None and self._rect_iou(op.rect_pdf, draft.rect_pdf) >= 0.80:
+            if draft is not None and self._same_diagram(op, draft):
                 continue
             operations.append(op)
         if draft is not None:
@@ -2702,6 +2790,9 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         if not (0 <= idx < len(self.operations)) or not self.pdf_service:
             return
         op = self.operations[idx]
+        # A última leitura do OCR não é deste diagrama, mesmo que a âncora abaixo diga
+        # que a posição é: sem isto ele herdaria a confiança do outro (§59.17.2).
+        self._last_ocr_result = None
         self._select_operation_in_fen_tab(idx)
         self.current_page = op.page_num
         self._render_current_page()
@@ -3030,28 +3121,22 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
             # Sem substituicoes salvas o ajuste ainda vale para o rascunho.
             self._schedule_preview_refresh()
             return
-        pad_left, pad_top, pad_right, pad_bottom = self._current_whiteout_padding()
-        border = float(self.op_border_spin.value())
         if self.apply_style_all_check.isChecked():
             targets = self.operations
         else:
             idx = self._selected_operation_index()
             if idx is None:
+                # Nada salvo em foco: o ajuste é do rascunho.
+                self._schedule_preview_refresh()
                 return
             targets = [self.operations[idx]]
+        proposal = self._current_style_proposal()
         for op in targets:
-            op.whiteout_padding_left_pt = pad_left
-            op.whiteout_padding_top_pt = pad_top
-            op.whiteout_padding_right_pt = pad_right
-            op.whiteout_padding_bottom_pt = pad_bottom
-            op.whiteout_padding_pt = (pad_left + pad_top + pad_right + pad_bottom) / 4.0
-            op.border_width_pt = border
+            proposal.apply_in_place(op)
         self._refresh_operations_list()
         self._refresh_page_overlays()
         self._schedule_preview_refresh()
-        # Cada passo do spinbox emite um sinal; um commit por passo encheria o
-        # historico de estados intermediarios que ninguem quer desfazer um a um.
-        self._style_history_timer.start()
+        self._commit_history_soon("Aparência das substituições")
 
     def _current_style_proposal(self) -> StyleProposal:
         pad_left, pad_top, pad_right, pad_bottom = self._current_whiteout_padding()
@@ -3146,6 +3231,9 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         self._refresh_operations_list()
         self._set_current_operation(idx)
         self._update_lichess_link()
+        # A vez de jogar decide se um xeque é legal: o aviso muda com ela.
+        self._update_warnings(self.board_editor.piece_placement())
+        self._commit_history_soon("editar vez/lance da substituição")
 
     # ------------------------------------------------------------------
     # Ajuste fino do diagrama (Sprint 6.2 e 6.3)
@@ -3670,31 +3758,33 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         from_ocr = self._last_ocr_result is not None and self._position_matches_selection(rect_pdf)
         source = "ocr" if from_ocr else "manual"
         confidence = self._last_ocr_result.confidence if from_ocr else None
-        pad_left, pad_top, pad_right, pad_bottom = self._current_whiteout_padding()
-        side_to_move, fullmove_number = self._current_fen_defaults()
-        op = OverlayOperation(
-            page_num=self.current_page,
-            rect_pdf=rect_pdf,
-            fen=piece_placement,
-            side_to_move=side_to_move,
-            fullmove_number=fullmove_number,
-            source=source,
-            confidence=confidence,
-            whiteout_padding_pt=(pad_left + pad_top + pad_right + pad_bottom) / 4.0,
-            whiteout_padding_left_pt=pad_left,
-            whiteout_padding_top_pt=pad_top,
-            whiteout_padding_right_pt=pad_right,
-            whiteout_padding_bottom_pt=pad_bottom,
-            border_width_pt=float(self.op_border_spin.value()),
-        )
-        self.operations.append(op)
+        op = self._new_operation(rect_pdf, piece_placement, source, confidence)
+        index, updated = self._put_operation(op)
         self._refresh_operations_list()
-        self._set_current_operation(len(self.operations) - 1)
-        self._select_change("operation", len(self.operations) - 1)
+        self._set_current_operation(index)
+        self._select_change("operation", index)
         self._refresh_page_overlays()
         self._update_edit_context_state()
-        self._commit_history("adicionar substituição")
-        self.statusBar().showMessage(f"Substituição adicionada. Total: {len(self.operations)}")
+        self._commit_history("corrigir substituição" if updated else "adicionar substituição")
+        self.statusBar().showMessage(
+            f"Substituição {index + 1} atualizada."
+            if updated
+            else f"Substituição adicionada. Total: {len(self.operations)}"
+        )
+
+    def _put_operation(self, op: OverlayOperation) -> tuple[int, bool]:
+        """Guarda a substituição. Devolve (posição, se tomou o lugar de outra).
+
+        É a mesma regra com que a prévia esconde a versão salva atrás do rascunho
+        (§21.2): sem ela aqui, corrigir um diagrama deixava dois na lista, no mesmo
+        lugar da página, e o relatório e o dataset recebiam também o errado (§61).
+        """
+        for index, existing in enumerate(self.operations):
+            if self._same_diagram(existing, op):
+                self.operations[index] = op
+                return index, True
+        self.operations.append(op)
+        return len(self.operations) - 1, False
 
     def _refresh_operations_list(self) -> None:
         # Só reconstruía a `fen_ops_list`, que saiu (§51.4). O que sobrou — manter
@@ -4111,6 +4201,8 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         )
         if not project_path:
             return
+        # Antes de ler: o arquivo pedido pode ser o do projeto aberto.
+        self._save_pending_work()
         self._load_project_from_path(project_path, show_dialogs=True)
 
 
