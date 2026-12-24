@@ -47,6 +47,7 @@ Technique*, 898 páginas). O que existe hoje:
 | **Galeria: rodapé de edição, filtro e aplicação em lote** | ✅ **novo — ver §52** |
 | **Link Lichess por diagrama (e não só global)** | ✅ **novo — ver §52.1** |
 | **README em dia com a interface atual** | ✅ **novo — ver §53** |
+| **Trabalho guardado em toda saída (fechar, trocar de livro, desfazer)** | ✅ **novo — ver §61** |
 | Instalador assinado / validação em máquina limpa | ❌ pendente — ver §28.4 |
 
 **O desvio da §5/§6 foi fechado.** Até a versão 1.5 o reconhecimento existia só
@@ -5719,3 +5720,81 @@ dado.
 
 O custo de não medir não foi o trabalho a mais. Foi o item ter ficado na fila
 errada.
+
+## 61) Sprint 9.33 — o trabalho que sumia, e a posição gravada por cima de outra (2026-12-24)
+
+Outra varredura do código inteiro, agora começando pelo que o usuário perde. A suíte
+estava verde (743 testes) e nenhum dos defeitos abaixo aparecia nela.
+
+### 61.1 O que se perdia
+
+| Ação comum | O que acontecia |
+|---|---|
+| Abrir outro PDF ou projeto | até 2 minutos do anterior iam embora |
+| Reabrir um livro já trabalhado | aparecia vazio, e a primeira gravação cobria o autosave dele |
+| Fechar com um campo do navegador em edição | a gravação vinha antes de o campo ser entregue |
+| Detectar no PDF e cair no meio | o lote só contava como trabalho depois da última página |
+| Corrigir um diagrama já salvo | nascia um segundo no mesmo lugar |
+| Reabrir o projeto e clicar noutra posição de estudo | os lances e o texto da última sumiam |
+| Voltar um lance no Estudo | os comentários dos lances à frente eram apagados |
+| Abrir um PDF com senha | o projeto em curso era esvaziado, e só então vinha o erro |
+
+O padrão por trás de quase todos é um só: **duas coisas que deviam andar juntas eram
+atualizadas em lugares diferentes** — a linha selecionada e a posição no tabuleiro, o
+livro aberto e o destino do autosave, a edição e a bandeira de pendente. A correção foi
+dar um lugar só a cada par, e não uma guarda por sintoma.
+
+### 61.2 `wait()` espera a thread, não os sinais dela
+
+Fechar uma galeria que tinha recomeçado o render derrubava o programa. O `completed` do
+render cancelado chegava pela fila de eventos *depois* de o seguinte começar e soltava a
+referência do novo; a janela fechava sem esperar ninguém, e uma `QThread` destruída
+rodando aborta o processo. Cada render tem agora o seu receptor, que só fala enquanto for
+o atual (`diagram_dialogs.py`). `sender()` seria o caminho óbvio, mas não é confiável
+num mixin em PySide.
+
+### 61.3 "Abaixo" é de quem vê
+
+A §46 converte o retângulo para o espaço de escrita. Rótulo, coordenadas e padding eram
+calculados **depois** dessa conversão, e numa página com `/Rotate` "abaixo" virava "ao
+lado". A conversão passa a ser a última coisa antes de escrever. O rótulo Lichess também
+desvia do tabuleiro seguinte: ele não é texto, e passava por espaço livre.
+
+### 61.4 Subtração, com número
+
+| | Antes | Depois |
+|---|---|---|
+| Pares duplicados (score ≥ 0,8) | 20 | 2 (chamadas sem lógica) |
+| Funções com CRAP > 10 | 97 | 60 |
+| Funções com CRAP > 30 | 17 | 5 |
+| Testes | 743 | 900 |
+
+O CRAP não chegou a zero, e de propósito: das que sobram, os `run()` de `QThread`
+aparecem com 0% porque a cobertura não segue a thread do Qt, e várias são tabelas de
+casos (`format_diff`, `plausibility`, `audit`) que ficariam piores divididas.
+
+**Mutação, e a ferramenta que mentia.** O `mutator` deu 100% nos módulos puros, e não era
+verdade: ele roda cada mutante numa cópia do projeto sem a `.venv`, o comando com caminho
+relativo nem iniciava, e "não iniciou" contava como "morto". Conferindo cinco à mão,
+quatro sobreviviam. Medido de novo, em cópias que provam antes ler o módulo mutado
+(`autosave`, `legality`, `project_diff`, `study`, `feedback`, `ocr_api`):
+
+| | Mortos |
+|---|---|
+| Antes | 134 de 219 (61%) |
+| Depois | 168 de 216 (78%) |
+
+Entre os que sobreviviam estava o que impede a página do livro de seguir um
+redirecionamento do serviço externo para um host que ninguém escolheu. Os que sobram são,
+na maioria, equivalentes: `frozen=True`, padrões sempre preenchidos, o limite exato de uma
+tolerância.
+
+### 61.5 O que ficou em aberto
+
+- Com o autosave **desligado**, fechar ou trocar de livro ainda descarta o que não foi
+  salvo sem perguntar. Perguntar ali é uma decisão de produto, não um conserto.
+- Num tabuleiro sem moldura, desenhado com hachuras, o detector de `_vendor/` pode recortar
+  7×7 casas e ler lixo com confiança 0,0. Já era assim, a fila de conferência o põe em
+  primeiro lugar, e `_vendor/` não se edita aqui; mas `Aplicar sem conferir` o aplica.
+- Os nomes de imagem de `collect_project_labels.py` mudaram: um dataset já gerado é
+  exportado de novo, e não completado.
