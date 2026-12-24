@@ -38,16 +38,12 @@ def _prediction(*results: OcrBoardResult, request_id="fake") -> OcrPrediction:
 class _FakeEngine:
     """Motor programável. `calls` prova se ele chegou a ser chamado."""
 
-    def __init__(self, prediction=None, error: str = "", network: bool = False) -> None:
+    def __init__(self, prediction=None, error: str = "") -> None:
         self._prediction = prediction
         self._error = error
-        self._network = network
         self.calls: list[str] = []
 
     name = "fake"
-
-    def uses_network(self) -> bool:
-        return self._network
 
     def predict(self, image_png, filename="board.png", assume_whole_image=False):
         self.calls.append(filename)
@@ -113,7 +109,7 @@ def test_the_local_mode_refuses_instead_of_silently_using_the_network(monkeypatc
 
 def test_a_confident_local_read_never_touches_the_network() -> None:
     local = _FakeEngine(_prediction(CONFIDENT))
-    remote = _FakeEngine(_prediction(_board("8/8/8/8/8/8/8/8", 0.9)), network=True)
+    remote = _FakeEngine(_prediction(_board("8/8/8/8/8/8/8/8", 0.9)))
 
     prediction = HybridEngine(local, remote).predict(b"png", filename="p1.png")
 
@@ -124,7 +120,7 @@ def test_a_confident_local_read_never_touches_the_network() -> None:
 def test_an_unsure_local_read_is_replaced_by_the_remote_one() -> None:
     local = _FakeEngine(_prediction(UNSURE))
     remote_board = _board("8/8/8/3qk3/8/8/4K3/8", 0.88)
-    remote = _FakeEngine(_prediction(remote_board), network=True)
+    remote = _FakeEngine(_prediction(remote_board))
 
     prediction = HybridEngine(local, remote).predict(b"png")
 
@@ -138,7 +134,7 @@ def test_the_reinforced_board_keeps_the_local_geometry() -> None:
     """O detector local é exato em pixel; a caixa do remoto vem arredondada."""
     local = _FakeEngine(_prediction(_board("8/8/8/4k3/8/8/4K3/8", 0.30, xc=0.31, size=0.22)))
     remote = _FakeEngine(
-        _prediction(_board("8/8/8/3qk3/8/8/4K3/8", 0.9, xc=0.33, size=0.25)), network=True
+        _prediction(_board("8/8/8/3qk3/8/8/4K3/8", 0.9, xc=0.33, size=0.25))
     )
 
     (result,) = HybridEngine(local, remote).predict(b"png").results
@@ -156,7 +152,6 @@ def test_only_the_unsure_boards_are_replaced() -> None:
             _board("QQQQQQQQ/8/8/8/8/8/8/8", 0.9, xc=0.25),
             _board("8/8/8/3qk3/8/8/4K3/8", 0.9, xc=0.75),
         ),
-        network=True,
     )
 
     results = HybridEngine(local, remote).predict(b"png").results
@@ -168,7 +163,7 @@ def test_only_the_unsure_boards_are_replaced() -> None:
 def test_a_board_only_the_remote_saw_is_added() -> None:
     local = _FakeEngine(_prediction(_board("8/8/8/4k3/8/8/4K3/8", 0.10, xc=0.25, size=0.2)))
     extra = _board("8/8/8/3qk3/8/8/4K3/8", 0.95, xc=0.80, size=0.2)
-    remote = _FakeEngine(_prediction(extra), network=True)
+    remote = _FakeEngine(_prediction(extra))
 
     results = HybridEngine(local, remote).predict(b"png").results
 
@@ -179,7 +174,7 @@ def test_a_board_only_the_remote_saw_is_added() -> None:
 def test_a_missing_confidence_counts_as_unsure() -> None:
     """Não saber a confiança não é o mesmo que ter confiança alta."""
     local = _FakeEngine(_prediction(_board("8/8/8/4k3/8/8/4K3/8", None)))
-    remote = _FakeEngine(_prediction(_board("8/8/8/3qk3/8/8/4K3/8", 0.9)), network=True)
+    remote = _FakeEngine(_prediction(_board("8/8/8/3qk3/8/8/4K3/8", 0.9)))
 
     HybridEngine(local, remote).predict(b"png")
     assert remote.calls
@@ -187,7 +182,7 @@ def test_a_missing_confidence_counts_as_unsure() -> None:
 
 def test_an_empty_local_read_asks_the_remote() -> None:
     local = _FakeEngine(_prediction())
-    remote = _FakeEngine(_prediction(CONFIDENT), network=True)
+    remote = _FakeEngine(_prediction(CONFIDENT))
 
     prediction = HybridEngine(local, remote).predict(b"png")
 
@@ -198,7 +193,7 @@ def test_an_empty_local_read_asks_the_remote() -> None:
 def test_a_network_failure_keeps_the_local_read() -> None:
     """Sem rede, a leitura insegura ainda é a melhor resposta que existe."""
     local = _FakeEngine(_prediction(UNSURE))
-    remote = _FakeEngine(error="sem internet", network=True)
+    remote = _FakeEngine(error="sem internet")
 
     prediction = HybridEngine(local, remote).predict(b"png")
 
@@ -207,7 +202,7 @@ def test_a_network_failure_keeps_the_local_read() -> None:
 
 def test_a_local_failure_falls_back_to_the_remote() -> None:
     local = _FakeEngine(error="modelo corrompido")
-    remote = _FakeEngine(_prediction(CONFIDENT), network=True)
+    remote = _FakeEngine(_prediction(CONFIDENT))
 
     prediction = HybridEngine(local, remote).predict(b"png")
 
@@ -216,16 +211,10 @@ def test_a_local_failure_falls_back_to_the_remote() -> None:
 
 def test_both_failing_raises() -> None:
     local = _FakeEngine(error="modelo corrompido")
-    remote = _FakeEngine(error="sem internet", network=True)
+    remote = _FakeEngine(error="sem internet")
 
     with pytest.raises(RecognitionError):
         HybridEngine(local, remote).predict(b"png")
-
-
-def test_hybrid_declares_network_use_even_when_it_rarely_happens() -> None:
-    """O aviso de privacidade descreve o que *pode* acontecer, não a média."""
-    engine = HybridEngine(_FakeEngine(_prediction(CONFIDENT)), _FakeEngine(network=True))
-    assert engine.uses_network() is True
 
 
 def test_the_whole_image_hint_reaches_the_local_engine() -> None:
@@ -241,5 +230,5 @@ def test_the_whole_image_hint_reaches_the_local_engine() -> None:
             return super().predict(image_png, filename, assume_whole_image)
 
     local = _Recording()
-    HybridEngine(local, _FakeEngine(network=True)).predict(b"png", assume_whole_image=True)
+    HybridEngine(local, _FakeEngine()).predict(b"png", assume_whole_image=True)
     assert local.hints == [True]

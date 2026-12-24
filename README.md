@@ -78,7 +78,7 @@ python -m chess_pdf_editor
    Por padrao as deteccoes entram na fila `Candidatos` para voce conferir antes de aplicar
    (veja `Conferir antes de aplicar` abaixo).
    O modo em lote descarta deteccoes que ocupam mais de 50% da pagina (heuristica anti-falso-positivo).
-   Se cancelar no meio, o proximo clique retoma da pagina pendente.
+   Se cancelar no meio, ou se o motor falhar, o proximo clique retoma da pagina pendente.
 7. Corrija a posicao no `Editor de Tabuleiro` se necessario: selecione uma peça na paleta e clique na casa; clique direito limpa a casa.
    O painel `Prévia (antes / depois)` mostra o resultado em tempo real enquanto voce corrige.
 8. Se necessário, abra a aba `Ajustes` > `Aparência do diagrama` para ajustar `Padding whiteout` por lado e `Borda`.
@@ -94,6 +94,12 @@ python -m chess_pdf_editor
    Quando habilitado, o PDF exportado inclui um link `Lichess` em azul abaixo de cada diagrama substituido.
    Essa caixa manda so em quem nao escolheu: cada diagrama pode pedir ou recusar o link
    por conta propria, pela galeria (veja [Galeria de diagramas](#galeria-de-diagramas)).
+
+    Clicar de novo num diagrama ja substituido, corrigir e adicionar **atualiza** a
+    substituicao dele; nao cria uma segunda no mesmo lugar.
+
+Um PDF protegido por senha e recusado ao abrir, com o motivo, e o livro que estava
+aberto continua como estava. Remova a senha no programa de origem e abra a copia.
 
 Ao iniciar, o app tenta restaurar o ultimo projeto salvo. Se nao houver projeto valido, ele reabre o ultimo PDF usado e usa essa pasta como ponto inicial ao abrir outro PDF.
 
@@ -680,6 +686,7 @@ Nao ha custo novo de render: os dois bitmaps sao os mesmos que a prévia ja prod
 
 No toolbar, use `Estudo` para abrir um painel lateral com:
 - movimentos legais (click na peca e depois na casa destino);
+- ao promover um peao, um menu pergunta a peca;
 - seta do ultimo lance;
 - lista SAN lateral em arvore (clique em qualquer lance, variante ou subvariante para navegar ate ele);
 - `Desfazer` / `Refazer`;
@@ -691,7 +698,9 @@ No toolbar, use `Estudo` para abrir um painel lateral com:
   jogados ele recusa e diz por que: os lances pertencem ao lado atual, e troca-lo
   invalidaria a linha inteira. Reinicie a linha antes;
 - `Importar PGN`, `Copiar FEN`, `Copiar PGN` e `Salvar PGN`.
-  Ao importar PGN, os comentarios da linha principal sao preservados nos lances correspondentes.
+  Ao importar PGN, os comentarios da linha principal **e das variantes** ficam nos lances
+  correspondentes, e jogadores, evento e resultado voltam no PGN exportado. Um arquivo que
+  nao e PGN, ou com lance ilegal, e recusado sem mexer na linha atual.
 
 Para estudar uma posicao do PDF:
 1. Selecione o diagrama na pagina.
@@ -716,14 +725,15 @@ sera desfeito (`Desfazer remover substituicao`).
 Ajustes de `Padding`/`Borda` entram no historico como uma unica etapa por
 sequencia de ajustes, e nao um passo por clique no spinbox.
 
-No modo `Estudo`, `Ctrl+Z` continua pertencendo a linha de lances.
+No modo `Estudo`, `Ctrl+Z` e `Ctrl+Y` desfazem e refazem os lances da linha.
 
 ## Projeto (checkpoint) e autosave
 
 - `Salvar Projeto`: salva operacoes pendentes em JSON.
 - `Carregar Projeto`: restaura operacoes e pagina atual.
 
-O trabalho tambem e salvo sozinho, a cada 2 minutos e ao fechar a janela. Conta
+O trabalho tambem e salvo sozinho, a cada 2 minutos, ao fechar a janela e antes de abrir
+outro livro ou projeto. Conta
 como trabalho pendente tudo o que o projeto guarda — substituicoes, apagamentos,
 candidatos **e** as posicoes de estudo com os seus comentarios por lance:
 
@@ -734,8 +744,10 @@ candidatos **e** as posicoes de estudo com os seus comentarios por lance:
   suas pastas de livros.
 
 Na sessao seguinte o app reencontra esse arquivo sozinho e continua de onde
-parou. Em `Configuracoes` voce pode desligar o autosave ou forcar
-`Salvar agora`.
+parou. Abrir um livro que tem trabalho salvo sozinho tambem pergunta se voce quer
+continuar de onde parou; responder `Nao` abre o PDF sem alteracoes. Em `Configuracoes`
+voce pode desligar o autosave ou forcar `Salvar agora`. **Com o autosave desligado nada
+disso vale**: fechar ou trocar de livro descarta o que nao foi salvo, sem perguntar.
 
 A gravacao e atomica e **duravel**: o projeto vai primeiro para um arquivo
 temporario, os bytes sao forcados para o disco (`fsync`) e so entao ele toma o lugar
@@ -763,6 +775,8 @@ IoU >= 0,50), e cada par casado diz **em que** difere:
 | `confianca` | mesma leitura, outra certeza |
 | `estilo` | padding ou borda |
 | `lado_ou_lance` | lado a jogar ou numero do lance |
+
+O diff diz tambem se as posicoes de estudo ou a fila de candidatos mudaram.
 
 Num reprocessamento a maioria vai ser `retangulo+confianca` (ruido esperado); a linha
 `das alteradas, N mudaram de FEN` e a lista de revisao de verdade.
@@ -800,6 +814,10 @@ Gerar dataset offline (imagens + FEN) a partir de projetos salvos:
 python scripts/collect_project_labels.py --projects .\project_state.json --images-dir .\data\images --labels .\data\labels.jsonl --square --size 512
 ```
 
+O nome de cada imagem traz um codigo do caminho do projeto, para dois `projeto.json` de
+pastas diferentes nao gravarem um por cima do outro. Datasets gerados antes disso tem
+nomes sem o codigo: `--skip-existing` nao os reconhece e exporta de novo.
+
 ```powershell
 python scripts/project_diff.py --before .\antigo.json --after .\novo.json --json .\diff.json
 ```
@@ -812,6 +830,7 @@ src/chess_pdf_editor/
   ocr_workflow.py     # mixin: reconhecimento, lote e fila de candidatos
   study_workflow.py   # mixin: posicoes de estudo do PDF e comentarios por lance
   study_panel.py      # painel de estudo (nao conhece a janela)
+  diagram_dialogs.py  # o que as janelas de diagramas dividem: worker e campos
   gallery.py          # galeria antes/depois do livro, com worker proprio
   navigator.py        # um diagrama por vez, grande, com as etiquetas ao lado
   theme.py            # cores semanticas e QSS reutilizado
@@ -823,6 +842,7 @@ src/chess_pdf_editor/
     _vendor/          #   copia fiel do ChessVisionOFF_Puro — nao editar
   ocr_api.py          # cliente da API OCR (endpoint/timeout/confianca)
   workers.py          # OCR em lote e exportacao em segundo plano
+  background_job.py   # janela de progresso e fim das tarefas longas
   orientation.py      # auto-orientacao por plausibilidade da posicao
   report.py           # relatorio de alteracoes em CSV/JSON
   feedback.py         # correcoes exportadas para o dataset de treino

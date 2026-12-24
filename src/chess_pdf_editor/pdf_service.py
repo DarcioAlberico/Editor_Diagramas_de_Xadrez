@@ -153,6 +153,12 @@ def _to_write_space(page: fitz.Page, rect: Rect) -> fitz.Rect:
     )
 
 
+def _to_view_space(page: fitz.Page, rect: Rect) -> fitz.Rect:
+    """O inverso de `_to_write_space`: onde o usuário vê o que está escrito ali."""
+    origin = _write_space_cropbox(page).tl
+    return fitz.Rect(rect) * fitz.Matrix(1, 0, 0, 1, -origin.x, -origin.y) * page.rotation_matrix
+
+
 def _render_page_region(page: fitz.Page, zoom: float, rect_pdf: Rect) -> bytes:
     matrix = fitz.Matrix(zoom, zoom)
     clip = fitz.Rect(rect_pdf) & page.rect
@@ -206,10 +212,23 @@ def erase_signature(op: EraseOperation) -> tuple:
     )
 
 
+def _open_document(pdf_path: str) -> fitz.Document:
+    """Abre um PDF que dá para ler.
+
+    O PyMuPDF abre um arquivo trancado sem reclamar e só falha ao desenhar a página.
+    Descobrir ali era tarde: a janela já tinha trocado de livro (§61).
+    """
+    doc = fitz.open(pdf_path)
+    if doc.needs_pass:
+        doc.close()
+        raise ValueError("PDF protegido por senha. Remova a senha antes de abrir.")
+    return doc
+
+
 class PdfService:
     def __init__(self, pdf_path: str) -> None:
         self.pdf_path = str(pdf_path)
-        self.doc = fitz.open(self.pdf_path)
+        self.doc = _open_document(self.pdf_path)
         self._preview_doc: Optional[fitz.Document] = None
         self._preview_signature: Optional[tuple] = None
 
@@ -280,7 +299,6 @@ class PdfService:
                 from_page=page_num,
                 to_page=page_num,
                 links=False,
-                annots=False,
             )
             page = preview_doc[0]
             apply_page_operations(
@@ -477,7 +495,10 @@ LINK_GAP_PT = 2.0
 
 
 def _page_words(page: fitz.Page) -> list[tuple[fitz.Rect, str]]:
-    """Palavras da página com a caixa de cada uma.
+    """Palavras da página com a caixa de cada uma, no espaço que o usuário vê.
+
+    "Embaixo do diagrama" e "ao lado" só querem dizer alguma coisa ali: numa página
+    girada, o que se lê embaixo está escrito do lado (§61).
 
     `get_text(clip=...)` **não** serve para detectar sobreposição: o `clip` do
     PyMuPDF devolve o texto *contido* no retângulo, então uma legenda larga
@@ -486,7 +507,7 @@ def _page_words(page: fitz.Page) -> list[tuple[fitz.Rect, str]]:
     """
     try:
         return [
-            (fitz.Rect(word[0], word[1], word[2], word[3]), str(word[4]))
+            (_to_view_space(page, word[:4]), str(word[4]))
             for word in page.get_text("words")
         ]
     except Exception:
@@ -494,14 +515,14 @@ def _page_words(page: fitz.Page) -> list[tuple[fitz.Rect, str]]:
         return []
 
 
-def _region_is_free(page: fitz.Page, rect: fitz.Rect) -> bool:
-    """Não há texto do livro nesta área?
+def _region_is_free(page: fitz.Page, rect: fitz.Rect, boards: Sequence[fitz.Rect]) -> bool:
+    """Não há texto do livro nem tabuleiro nosso nesta área?
 
     A checagem roda **depois** das redações de `apply_page_operations`, então o
     que o whiteout já apagou não conta como ocupado — e o rótulo de uma operação
     anterior na mesma página conta, o que impede dois links se sobreporem.
     """
-    if rect.is_empty:
+    if rect.is_empty or any(rect.intersects(board) for board in boards):
         return False
     for box, text in _page_words(page):
         if text.strip() and not (box & rect).is_empty:
@@ -515,16 +536,16 @@ def _link_label_slots(page: fitz.Page, rect: fitz.Rect, font_size: float) -> lis
         rect.y1 + LINK_GAP_PT + font_size,  # abaixo do diagrama
         rect.y0 - LINK_GAP_PT,              # acima
     ]
-    # `rect` já é de escrita, então o limite da página também tem de ser (§48.3).
-    visible = _write_space_cropbox(page)
     return [
         baseline
         for baseline in slots
-        if baseline + 2.0 <= visible.y1 and baseline - font_size >= visible.y0
+        if baseline + 2.0 <= page.rect.y1 and baseline - font_size >= page.rect.y0
     ]
 
 
-def _insert_lichess_link_below_diagram(page: fitz.Page, rect: fitz.Rect, op: OverlayOperation) -> None:
+def _insert_lichess_link_below_diagram(
+    page: fitz.Page, op: OverlayOperation, boards: Sequence[fitz.Rect]
+) -> None:
     """Rótulo `Lichess` clicável, sem escrever por cima do livro (§22.4).
 
     A versão anterior desenhava o rótulo logo abaixo do diagrama e pronto. Só que
@@ -536,11 +557,14 @@ def _insert_lichess_link_below_diagram(page: fitz.Page, rect: fitz.Rect, op: Ove
     inteiro** vira a área clicável, sem texto visível: o link continua existindo e
     nada do livro é estragado. Perde-se a descoberta visual, que é o preço certo a
     pagar — a alternativa é vandalizar a página.
+
+    Tudo aqui é no espaço que o usuário vê, e convertido só na hora de escrever.
     """
+    rect = fitz.Rect(op.rect_pdf)
     font_size = min(12.0, max(7.0, rect.height * 0.09))
     text_width = fitz.get_text_length(LINK_TEXT, fontname="helv", fontsize=font_size)
     center_x = (rect.x0 + rect.x1) / 2.0
-    visible = _write_space_cropbox(page)
+    visible = page.rect
     x0 = max(visible.x0 + 1.0, center_x - (text_width / 2.0) - 2.0)
     x1 = min(visible.x1 - 1.0, center_x + (text_width / 2.0) + 2.0)
 
@@ -549,17 +573,19 @@ def _insert_lichess_link_below_diagram(page: fitz.Page, rect: fitz.Rect, op: Ove
     if x1 > x0:
         for baseline_y in _link_label_slots(page, rect, font_size):
             label_rect = fitz.Rect(x0, baseline_y - font_size, x1, baseline_y + 2.0) & visible
-            if not _region_is_free(page, label_rect):
+            if not _region_is_free(page, label_rect, boards):
                 continue
+            text_origin = (x0 + 2.0, baseline_y, x0 + 2.0, baseline_y)
             page.insert_text(
-                fitz.Point(x0 + 2.0, baseline_y),
+                _to_write_space(page, text_origin).tl,
                 LINK_TEXT,
                 fontsize=font_size,
                 fontname="helv",
                 color=(0.0, 0.2, 1.0),
+                rotate=page.rotation,
                 overlay=True,
             )
-            page.insert_link({"kind": fitz.LINK_URI, "from": label_rect, "uri": uri})
+            _insert_uri_link(page, label_rect, uri)
             return
 
     fallback = fitz.Rect(rect) & visible
@@ -569,7 +595,11 @@ def _insert_lichess_link_below_diagram(page: fitz.Page, rect: fitz.Rect, op: Ove
         "Sem espaço livre para o rótulo Lichess na página %d; o diagrama virou o link",
         page.number + 1 if page.number is not None else 0,
     )
-    page.insert_link({"kind": fitz.LINK_URI, "from": fallback, "uri": uri})
+    _insert_uri_link(page, fallback, uri)
+
+
+def _insert_uri_link(page: fitz.Page, rect: fitz.Rect, uri: str) -> None:
+    page.insert_link({"kind": fitz.LINK_URI, "from": _to_write_space(page, rect), "uri": uri})
 
 
 # --- coordenadas residuais do diagrama original ------------------------------
@@ -616,7 +646,8 @@ def _insert_lichess_link_below_diagram(page: fitz.Page, rect: fitz.Rect, op: Ove
 _FILE_LABELS = frozenset("abcdefgh")
 _RANK_LABELS = frozenset("12345678")
 
-_FILE_SEQUENCE = "abcdefgh"
+#: As duas pontas de onde o tabuleiro pode ser visto.
+_FILE_SEQUENCES = ("abcdefgh", "hgfedcba")
 _RANK_SEQUENCES = ("12345678", "87654321")
 
 #: Quanto a soma das corridas precisa cobrir do lado do tabuleiro para valer.
@@ -628,7 +659,7 @@ def _coordinate_run_kind(token: str) -> Optional[str]:
     if len(token) < 2:
         return None
     lowered = token.lower()
-    if lowered in _FILE_SEQUENCE:
+    if any(lowered in sequence for sequence in _FILE_SEQUENCES):
         return "file"
     if any(token in sequence for sequence in _RANK_SEQUENCES):
         return "rank"
@@ -684,8 +715,39 @@ def _covering_runs(entries: list[fitz.Rect], span_start: float, span_end: float,
     return entries if covered >= side * MIN_RUN_COVERAGE else []
 
 
+def _coordinate_kind(token: str) -> Optional[str]:
+    if len(token) != 1:
+        return None
+    if token.lower() in _FILE_LABELS:
+        return "file"
+    return "rank" if token in _RANK_LABELS else None
+
+
+def _coordinate_side(
+    board: fitz.Rect, box: fitz.Rect, kind: Optional[str], slack: float
+) -> Optional[str]:
+    """De que lado do tabuleiro está a coordenada; `None` se não é uma.
+
+    "Fora do tabuleiro" é medido pelo **centro**, não por interseção zero: a fileira de
+    coordenadas encosta na borda, e a caixa da palavra invade o retângulo detectado por
+    1 ou 2 pt. Exigir interseção vazia descartava justamente as fileiras coladas — o
+    caso mais comum.
+    """
+    center_x = (box.x0 + box.x1) / 2.0
+    center_y = (box.y0 + box.y1) / 2.0
+    if kind == "file" and board.x0 - slack <= center_x <= board.x1 + slack:
+        return "below" if center_y > board.y1 else ("above" if center_y < board.y0 else None)
+    if kind == "rank" and board.y0 - slack <= center_y <= board.y1 + slack:
+        return "right" if center_x > board.x1 else ("left" if center_x < board.x0 else None)
+    return None
+
+
 def find_coordinate_labels(page: fitz.Page, rect_pdf: Rect) -> list[fitz.Rect]:
-    """Caixas das coordenadas do diagrama original em volta de `rect_pdf`."""
+    """Caixas das coordenadas do diagrama original em volta de `rect_pdf`.
+
+    `rect_pdf` está no espaço que o usuário vê; as caixas voltam no de escrita, prontas
+    para apagar.
+    """
     board = fitz.Rect(rect_pdf)
     if board.is_empty:
         return []
@@ -697,45 +759,23 @@ def find_coordinate_labels(page: fitz.Page, rect_pdf: Rect) -> list[fitz.Rect]:
 
     # Cada lado é avaliado separadamente: uma fileira de letras embaixo não
     # legitima um dígito solto na lateral.
-    singles: dict[str, list[tuple[fitz.Rect, float]]] = {
-        "above": [], "below": [], "left": [], "right": [],
-    }
-    runs: dict[str, list[fitz.Rect]] = {"above": [], "below": [], "left": [], "right": []}
+    singles: dict[str, list[tuple[fitz.Rect, float]]] = defaultdict(list)
+    runs: dict[str, list[fitz.Rect]] = defaultdict(list)
 
     for box, text in _page_words(page):
         token = text.strip()
-        if not token:
+        if not token or (box & outer).is_empty:
             continue
-        if (box & outer).is_empty:
-            continue
-
         run_kind = _coordinate_run_kind(token)
-        is_file = run_kind == "file" or (len(token) == 1 and token.lower() in _FILE_LABELS)
-        is_rank = run_kind == "rank" or (len(token) == 1 and token in _RANK_LABELS)
-        if not (is_file or is_rank):
-            continue
-
-        center_x = (box.x0 + box.x1) / 2.0
-        center_y = (box.y0 + box.y1) / 2.0
-        # "Fora do tabuleiro" é medido pelo **centro**, não por interseção zero: a
-        # fileira de coordenadas encosta na borda, e a caixa da palavra invade o
-        # retângulo detectado por 1 ou 2 pt. Exigir interseção vazia descartava
-        # justamente as fileiras coladas — o caso mais comum.
-        if board.x0 < center_x < board.x1 and board.y0 < center_y < board.y1:
-            continue
-        side: Optional[str] = None
-        if is_file and board.x0 - slack <= center_x <= board.x1 + slack:
-            side = "below" if center_y > board.y1 else ("above" if center_y < board.y0 else None)
-        elif is_rank and board.y0 - slack <= center_y <= board.y1 + slack:
-            side = "right" if center_x > board.x1 else ("left" if center_x < board.x0 else None)
+        side = _coordinate_side(board, box, run_kind or _coordinate_kind(token), slack)
         if side is None:
             continue
-
         if run_kind is not None:
             runs[side].append(box)
         else:
             # A posição guardada é a do eixo em que a fileira se alinha.
-            singles[side].append((box, center_y if side in ("above", "below") else center_x))
+            along = box.y0 + box.y1 if side in ("above", "below") else box.x0 + box.x1
+            singles[side].append((box, along / 2.0))
 
     found: list[fitz.Rect] = []
     for entries in singles.values():
@@ -751,46 +791,20 @@ def find_coordinate_labels(page: fitz.Page, rect_pdf: Rect) -> list[fitz.Rect]:
             )
         )
 
-    # As caixas do `get_text` já são de escrita, e o limite delas é a região
-    # visível nesse mesmo espaço — não `page.rect`, que numa página girada tem
-    # largura e altura trocadas e cortaria coordenada válida (§48.3).
-    visible = _write_space_cropbox(page)
+    pad = _COORDINATE_PAD_PT
     return [
-        fitz.Rect(
-            box.x0 - _COORDINATE_PAD_PT,
-            box.y0 - _COORDINATE_PAD_PT,
-            box.x1 + _COORDINATE_PAD_PT,
-            box.y1 + _COORDINATE_PAD_PT,
-        )
-        & visible
-        for box in found
+        _to_write_space(page, (box + (-pad, -pad, pad, pad)) & page.rect) for box in found
     ]
 
 
-def _whiteout_rect(page: fitz.Page, op: OverlayOperation, fallback_margin_pt: float) -> fitz.Rect:
-    rect = fitz.Rect(op.rect_pdf)
-    pad_default = max(0.0, float(getattr(op, "whiteout_padding_pt", fallback_margin_pt)))
-    pad_left = max(0.0, float(getattr(op, "whiteout_padding_left_pt", pad_default)))
-    pad_top = max(0.0, float(getattr(op, "whiteout_padding_top_pt", pad_default)))
-    pad_right = max(0.0, float(getattr(op, "whiteout_padding_right_pt", pad_default)))
-    pad_bottom = max(0.0, float(getattr(op, "whiteout_padding_bottom_pt", pad_default)))
-    return fitz.Rect(
-        rect.x0 - pad_left,
-        rect.y0 - pad_top,
-        rect.x1 + pad_right,
-        rect.y1 + pad_bottom,
-    ) & _write_space_cropbox(page)
-
-
-def _operation_in_write_space(page: fitz.Page, op):
-    """Cópia da operação com o retângulo em espaço de escrita (§46, §48).
-
-    Cópia, e não mutação: a mesma lista de operações é reusada pela prévia, pela
-    galeria e pela exportação, e converter o retângulo no lugar corromperia as
-    outras.
-    """
-    rect = _to_write_space(page, op.rect_pdf)
-    return replace(op, rect_pdf=(rect.x0, rect.y0, rect.x1, rect.y1))
+def _whiteout_rect(op: OverlayOperation) -> fitz.Rect:
+    """O diagrama mais o padding de cada lado, no espaço que o usuário vê."""
+    return fitz.Rect(op.rect_pdf) + (
+        -max(0.0, op.whiteout_padding_left_pt),
+        -max(0.0, op.whiteout_padding_top_pt),
+        max(0.0, op.whiteout_padding_right_pt),
+        max(0.0, op.whiteout_padding_bottom_pt),
+    )
 
 
 def apply_page_operations(
@@ -798,7 +812,6 @@ def apply_page_operations(
     operations: Iterable[OverlayOperation],
     erase_operations: Iterable[EraseOperation] = (),
     whiteout: bool = True,
-    whiteout_margin_pt: float = 0.5,
     include_lichess_link: bool = True,
     erase_coordinates: bool = False,
 ) -> None:
@@ -812,26 +825,23 @@ def apply_page_operations(
     whiteout e emolduram o diagrama novo com as letrinhas do antigo.
     """
     ops = [op for op in operations if not fitz.Rect(op.rect_pdf).is_empty]
-    erases = list(erase_operations)
-
     # Página com `/Rotate` (livro escaneado de lado) ou com CropBox deslocada
     # (livro preparado para impressão): o retângulo guardado está no espaço que o
     # usuário vê — o mesmo de `page.rect` —, mas escrever no conteúdo da página é
     # no espaço de escrita. Sem converter, o whiteout não cobria o diagrama
     # original e o tabuleiro novo ia para outro lugar, deitado (§46, §48).
     #
-    # Daqui para baixo, **todo** retângulo está em espaço de escrita, e quem
-    # limita é `visible`, não `page.rect`.
-    visible = _write_space_cropbox(page)
-    ops = [_operation_in_write_space(page, op) for op in ops]
-    erases = [_operation_in_write_space(page, op) for op in erases]
-
-    redact_rects: list[fitz.Rect] = []
-    for erase_op in erases:
-        redact_rects.append(fitz.Rect(erase_op.rect_pdf) & visible)
+    # A conversão é a última coisa antes de escrever: "topo", "abaixo" e "ao lado"
+    # são de quem vê, e calculá-los já convertido punha o padding e o rótulo no lado
+    # errado de uma página girada (§61).
+    redact_rects = [
+        _to_write_space(page, fitz.Rect(erase_op.rect_pdf) & page.rect)
+        for erase_op in erase_operations
+    ]
     if whiteout:
-        for op in ops:
-            redact_rects.append(_whiteout_rect(page, op, whiteout_margin_pt))
+        redact_rects.extend(
+            _to_write_space(page, _whiteout_rect(op) & page.rect) for op in ops
+        )
     if erase_coordinates:
         # Detectado antes da redacao, porque depois dela o texto nao existe mais
         # para ser encontrado.
@@ -840,7 +850,7 @@ def apply_page_operations(
     _erase_rects(page, redact_rects)
 
     for op in ops:
-        rect = fitz.Rect(op.rect_pdf)
+        rect = _to_write_space(page, op.rect_pdf)
         size_px = max(
             _points_to_pixels(rect.width, dpi=450),
             _points_to_pixels(rect.height, dpi=450),
@@ -869,8 +879,11 @@ def apply_page_operations(
         if border_width > 0:
             page.draw_rect(rect, color=(0, 0, 0), width=border_width, overlay=True)
 
+    # Depois de todos os tabuleiros: o rótulo tem de desviar dos vizinhos também.
+    boards = [fitz.Rect(op.rect_pdf) for op in ops]
+    for op in ops:
         if wants_lichess_link(op, include_lichess_link):
-            _insert_lichess_link_below_diagram(page, rect, op)
+            _insert_lichess_link_below_diagram(page, op, boards)
 
 
 class ExportCanceled(RuntimeError):
@@ -984,6 +997,12 @@ def save_document_atomically(
             doc.save(writer, deflate=True, garbage=3)
             handle.flush()
             os.fsync(handle.fileno())
+        if should_cancel is not None and should_cancel():
+            # O pedido de parada veio antes da troca de nome: o destino ainda não foi
+            # tocado, e é isso que o cancelamento promete.
+            raise ExportCanceled("Exportação cancelada antes de publicar o arquivo.")
+        # Dentro do `try`: com o PDF aberto noutro programa é esta linha que falha.
+        os.replace(part, target)
     except BaseException:
         # `BaseException` pelo motivo da §43: um KeyboardInterrupt no meio deixaria o
         # mesmo lixo que um OSError.
@@ -994,12 +1013,6 @@ def save_document_atomically(
             ) from None
         raise
 
-    if should_cancel is not None and should_cancel():
-        # Chegou até aqui, mas o pedido de parada veio antes da troca de nome: o
-        # destino ainda não foi tocado, e é isso que o cancelamento promete.
-        _discard_part(part)
-        raise ExportCanceled("Exportação cancelada antes de publicar o arquivo.")
-    os.replace(part, target)
 
 
 def apply_operations_to_pdf(
@@ -1008,7 +1021,6 @@ def apply_operations_to_pdf(
     operations: Iterable[OverlayOperation],
     erase_operations: Optional[Iterable[EraseOperation]] = None,
     whiteout: bool = True,
-    whiteout_margin_pt: float = 0.5,
     include_lichess_link: bool = True,
     erase_coordinates: bool = False,
     should_cancel: Optional[Callable[[], bool]] = None,
@@ -1029,7 +1041,7 @@ def apply_operations_to_pdf(
     if not in_path.exists():
         raise FileNotFoundError(f"PDF de entrada não encontrado: {input_pdf}")
 
-    doc = fitz.open(str(in_path))
+    doc = _open_document(str(in_path))
     try:
         page_ops: dict[int, list[OverlayOperation]] = defaultdict(list)
         page_erases: dict[int, list[EraseOperation]] = defaultdict(list)
@@ -1052,7 +1064,6 @@ def apply_operations_to_pdf(
                 page_ops.get(page_num, []),
                 erase_operations=page_erases.get(page_num, []),
                 whiteout=whiteout,
-                whiteout_margin_pt=whiteout_margin_pt,
                 include_lichess_link=include_lichess_link,
                 erase_coordinates=erase_coordinates,
             )

@@ -228,7 +228,7 @@ def test_selecting_a_diagram_fills_the_footer_with_its_values(qapp, tmp_path) ->
 
 
 def test_filling_the_footer_does_not_write_back(qapp, tmp_path) -> None:
-    """A guarda `_loading_footer`, dita como teste.
+    """A guarda `_loading_fields`, dita como teste.
 
     Sem ela o preenchimento dispara `valueChanged`, que grava de volta no objeto
     que acabou de ser lido e emite `entry_edited` — e a janela principal marcaria o

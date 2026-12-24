@@ -157,3 +157,44 @@ def test_changing_the_book_closes_the_gallery(main_window, tmp_path, no_modals) 
     main_window._open_pdf(str(segundo), clear_ops=True)
 
     assert main_window.gallery_dialog is None, "a galeria sobreviveu à troca de livro"
+
+
+# ---------------------------------------------------------------------------
+# PDF protegido por senha (§61)
+# ---------------------------------------------------------------------------
+
+
+def _com_senha(tmp_path: Path) -> Path:
+    caminho = tmp_path / "trancado.pdf"
+    doc = fitz.open()
+    doc.new_page()
+    doc.save(str(caminho), encryption=fitz.PDF_ENCRYPT_AES_256, owner_pw="dono", user_pw="leitor")
+    doc.close()
+    return caminho
+
+
+def test_a_password_protected_book_does_not_cost_the_open_one(
+    main_window, tmp_path, no_modals
+) -> None:
+    """O PyMuPDF abre o arquivo trancado sem reclamar e só falha ao desenhar a página —
+    depois de a troca já ter esvaziado o projeto."""
+    bom = make_pdf(tmp_path / "bom.pdf")
+    main_window._open_pdf(str(bom), clear_ops=True)
+    main_window.operations = [OverlayOperation(page_num=0, rect_pdf=(10, 10, 90, 90), fen=FEN)]
+
+    with pytest.raises(ValueError, match="senha"):
+        main_window._open_pdf(str(_com_senha(tmp_path)), clear_ops=True)
+
+    assert main_window.current_pdf_path == str(bom)
+    assert len(main_window.operations) == 1
+
+
+def test_exporting_a_password_protected_book_says_so(tmp_path) -> None:
+    from chess_pdf_editor.pdf_service import apply_operations_to_pdf
+
+    with pytest.raises(ValueError, match="senha"):
+        apply_operations_to_pdf(
+            str(_com_senha(tmp_path)),
+            str(tmp_path / "saida.pdf"),
+            [OverlayOperation(page_num=0, rect_pdf=(10, 10, 90, 90), fen=FEN)],
+        )

@@ -5,6 +5,13 @@ from typing import Optional
 
 Rect = tuple[float, float, float, float]
 
+# Limites dos campos de um diagrama. Quatro janelas editam estes valores, e uma
+# delas com um teto menor regrava **cortado** o que outra aceitou: a janela principal
+# parava em 500 lances e 30 pt, a galeria e o navegador em 10 pt de borda (§61).
+MAX_FULLMOVE_NUMBER = 9999
+MAX_PADDING_PT = 40.0
+MAX_BORDER_WIDTH_PT = 12.0
+
 
 @dataclass
 class OcrBoardResult:
@@ -14,6 +21,17 @@ class OcrBoardResult:
     width: float
     height: float
     confidence: Optional[float] = None
+
+    def rect_in(self, area: Rect) -> Rect:
+        """Onde o tabuleiro está dentro de `area` (o motor responde em frações dela)."""
+        x0, y0, x1, y1 = area
+        w, h = max(1.0, x1 - x0), max(1.0, y1 - y0)
+        return (
+            x0 + (self.xc - self.width / 2.0) * w,
+            y0 + (self.yc - self.height / 2.0) * h,
+            x0 + (self.xc + self.width / 2.0) * w,
+            y0 + (self.yc + self.height / 2.0) * h,
+        )
 
 
 @dataclass

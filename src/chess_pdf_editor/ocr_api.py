@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import math
 import os
 from typing import Iterable, Optional
 
 import requests
 
-from .fen import extract_piece_placement
+from .fen import extract_piece_placement, normalize_piece_placement
 from .logging_config import get_logger
 from .types import OcrBoardResult, OcrPrediction
 
@@ -80,6 +81,60 @@ class OcrApiError(RuntimeError):
     pass
 
 
+def _parse_result(item: object) -> OcrBoardResult:
+    """Uma leitura do serviço. Levanta `ValueError` se ela não disser um tabuleiro."""
+    if not isinstance(item, dict) or not item.get("fen"):
+        raise ValueError("leitura sem FEN")
+
+    def number(key: str, default: float) -> float:
+        raw = item.get(key)
+        try:
+            value = default if raw is None else float(raw)
+        except TypeError as exc:
+            raise ValueError(f"{key} inválido: {raw!r}") from exc
+        if not math.isfinite(value):
+            raise ValueError(f"{key} inválido: {raw!r}")
+        return value
+
+    return OcrBoardResult(
+        fen=normalize_piece_placement(extract_piece_placement(str(item["fen"]))),
+        xc=number("xc", 0.5),
+        yc=number("yc", 0.5),
+        width=number("width", 1.0),
+        height=number("height", 1.0),
+        confidence=_parse_confidence(item),
+    )
+
+
+def _parse_prediction(data: object) -> OcrPrediction:
+    """A resposta do serviço, conferida aqui para ninguém mais precisar conferir (§61).
+
+    Levanta `ValueError` quando ela não é uma resposta: ali o próximo endpoint, ou o
+    motor local do híbrido, ainda pode ler a página. Uma leitura ruim entre boas é
+    descartada; **só** leituras ruins é falha, e não "nenhum tabuleiro encontrado".
+    """
+    items = data.get("results", []) if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise ValueError("sem a lista de resultados")
+
+    results: list[OcrBoardResult] = []
+    for item in items:
+        try:
+            results.append(_parse_result(item))
+        except ValueError as exc:
+            logger.warning("Leitura descartada: %s", exc)
+    if items and not results:
+        raise ValueError(f"nenhuma das {len(items)} leituras é utilizável")
+
+    status = data.get("status")
+    return OcrPrediction(
+        request_id=str(data.get("id", "")),
+        status=status if isinstance(status, int) else 0,
+        message=data.get("message"),
+        results=results,
+    )
+
+
 class OcrApiClient:
     def __init__(
         self,
@@ -123,33 +178,16 @@ class OcrApiClient:
                 continue
 
             try:
-                data = response.json()
+                prediction = _parse_prediction(response.json())
             except ValueError as exc:
-                logger.warning("OCR devolveu resposta nao-JSON em %s: %s", endpoint, exc)
-                errors.append(f"{endpoint}: resposta nao-JSON ({exc})")
+                logger.warning("OCR devolveu resposta invalida em %s: %s", endpoint, exc)
+                errors.append(f"{endpoint}: resposta inválida ({exc})")
                 continue
 
-            results: list[OcrBoardResult] = []
-            for item in data.get("results", []):
-                fen = extract_piece_placement(str(item.get("fen", "")).strip())
-                results.append(
-                    OcrBoardResult(
-                        fen=fen,
-                        xc=float(item.get("xc", 0.5)),
-                        yc=float(item.get("yc", 0.5)),
-                        width=float(item.get("width", 1.0)),
-                        height=float(item.get("height", 1.0)),
-                        confidence=_parse_confidence(item),
-                    )
-                )
-
-            logger.info("OCR ok em %s: %d tabuleiro(s) em %s", endpoint, len(results), filename)
-            return OcrPrediction(
-                request_id=str(data.get("id", "")),
-                status=int(data.get("status", 0)),
-                message=data.get("message"),
-                results=results,
+            logger.info(
+                "OCR ok em %s: %d tabuleiro(s) em %s", endpoint, len(prediction.results), filename
             )
+            return prediction
 
         joined = " | ".join(errors) if errors else "Falha desconhecida no OCR."
         logger.error("OCR falhou em todos os endpoints: %s", joined)

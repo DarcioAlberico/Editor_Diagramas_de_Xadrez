@@ -37,7 +37,8 @@ def main() -> int:
         state.operations,
         erase_operations=state.erase_operations,
         whiteout=not args.no_whiteout,
-        include_lichess_link=(not args.no_lichess_link) and bool(getattr(state, "include_lichess_link", True)),
+        include_lichess_link=(not args.no_lichess_link) and state.include_lichess_link,
+        erase_coordinates=state.erase_coordinates,
     )
     print(f"PDF salvo: {args.output}")
     return 0

@@ -34,9 +34,10 @@ from typing import Optional, Sequence
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from .diagram_dialogs import RenderWorkerMixin
 from .gallery import GalleryItem, GalleryWorker, build_items, compose_pair
 from .logging_config import get_logger
-from .types import EraseOperation, OverlayOperation
+from .types import MAX_BORDER_WIDTH_PT, MAX_PADDING_PT, EraseOperation, OverlayOperation
 
 logger = get_logger("style_batch")
 
@@ -131,7 +132,7 @@ def sample_items(items: Sequence[GalleryItem], limit: int = DEFAULT_SAMPLE) -> l
     return picked
 
 
-class StyleBatchDialog(QtWidgets.QDialog):
+class StyleBatchDialog(RenderWorkerMixin, QtWidgets.QDialog):
     """Grade `estilo atual` x `estilo proposto`, com o botão de aplicar no fim.
 
     O contrato de thread é o do Sprint 5.1, herdado da galeria: o render vive num
@@ -165,7 +166,6 @@ class StyleBatchDialog(QtWidgets.QDialog):
         self._whiteout = bool(whiteout)
         self._include_lichess_link = bool(include_lichess_link)
         self._erase_coordinates = bool(erase_coordinates)
-        self._worker: Optional[GalleryWorker] = None
         self._rows: dict[tuple[str, int], int] = {}
 
         all_items = build_items(self._operations)
@@ -226,11 +226,11 @@ class StyleBatchDialog(QtWidgets.QDialog):
     def _build_spins(self, base: StyleProposal) -> dict[str, QtWidgets.QDoubleSpinBox]:
         spins: dict[str, QtWidgets.QDoubleSpinBox] = {}
         specs = (
-            ("padding_left_pt", "Padding esq.", 0.0, 40.0, 0.5, 1, base.padding_left_pt),
-            ("padding_top_pt", "Padding topo", 0.0, 40.0, 0.5, 1, base.padding_top_pt),
-            ("padding_right_pt", "Padding dir.", 0.0, 40.0, 0.5, 1, base.padding_right_pt),
-            ("padding_bottom_pt", "Padding base", 0.0, 40.0, 0.5, 1, base.padding_bottom_pt),
-            ("border_width_pt", "Borda", 0.0, 12.0, 0.25, 2, base.border_width_pt),
+            ("padding_left_pt", "Padding esq.", 0.0, MAX_PADDING_PT, 0.5, 1, base.padding_left_pt),
+            ("padding_top_pt", "Padding topo", 0.0, MAX_PADDING_PT, 0.5, 1, base.padding_top_pt),
+            ("padding_right_pt", "Padding dir.", 0.0, MAX_PADDING_PT, 0.5, 1, base.padding_right_pt),
+            ("padding_bottom_pt", "Padding base", 0.0, MAX_PADDING_PT, 0.5, 1, base.padding_bottom_pt),
+            ("border_width_pt", "Borda", 0.0, MAX_BORDER_WIDTH_PT, 0.25, 2, base.border_width_pt),
         )
         for name, _label, low, high, step, decimals, value in specs:
             spin = QtWidgets.QDoubleSpinBox()
@@ -324,16 +324,11 @@ class StyleBatchDialog(QtWidgets.QDialog):
             before_operations=self._operations,
             parent=self,
         )
-        worker.thumbnail_ready.connect(self._on_thumbnail_ready)
-        worker.progress.connect(self._on_progress)
-        worker.item_failed.connect(self._on_item_failed)
-        worker.completed.connect(self._on_completed)
-        self._worker = worker
         self.progress_bar.setRange(0, max(1, len(self._sample)))
         self.progress_bar.setValue(0)
         self.progress_bar.setVisible(True)
         self.status_label.setText("Renderizando a prévia...")
-        worker.start()
+        self._launch_worker(worker)
 
     def _on_thumbnail_ready(self, key: object, before_png: bytes, after_png: bytes) -> None:
         row = self._rows.get(tuple(key) if isinstance(key, (list, tuple)) else key)
@@ -352,23 +347,9 @@ class StyleBatchDialog(QtWidgets.QDialog):
         del key
         logger.warning("Miniatura do estilo em lote falhou: %s", message)
 
-    def _on_completed(self, canceled: bool) -> None:
+    def _on_completed(self) -> None:
         self.progress_bar.setVisible(False)
-        self.status_label.setText("" if canceled else "Prévia pronta.")
-        self._worker = None
-
-    def stop_worker(self) -> None:
-        """Para o render e espera a thread sair — a lição do `closeEvent` do
-        Sprint 5.1: uma `QThread` viva mexendo em diálogo destruído derruba o app."""
-        worker = self._worker
-        if worker is None:
-            return
-        worker.cancel()
-        if not worker.wait(5000):  # pragma: no cover - só num render patológico
-            logger.warning("Worker do estilo em lote não terminou em 5s; encerrando à força")
-            worker.terminate()
-            worker.wait(1000)
-        self._worker = None
+        self.status_label.setText("Prévia pronta.")
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
         self._refresh_timer.stop()

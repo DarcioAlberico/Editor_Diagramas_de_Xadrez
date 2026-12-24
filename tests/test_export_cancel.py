@@ -319,3 +319,19 @@ def test_closing_mid_export_does_not_leave_a_part_next_to_the_output(
     main_window.close()
 
     assert not _parcial(out).exists(), "sobrou um parcial ao lado do destino"
+
+
+def test_a_locked_target_leaves_no_part_behind(tmp_path: Path, monkeypatch) -> None:
+    """O PDF aberto no leitor: a troca de nome falha, e o parcial ficava lá (§61)."""
+    from chess_pdf_editor import pdf_service
+
+    def _trancado(*_args):
+        raise PermissionError("aberto em outro programa")
+
+    monkeypatch.setattr(pdf_service.os, "replace", _trancado)
+    out = tmp_path / "saida.pdf"
+    with pytest.raises(PermissionError):
+        apply_operations_to_pdf(
+            str(make_pdf(tmp_path / "book.pdf", pages=1)), str(out), _ops(1)
+        )
+    assert not _parcial(out).exists()

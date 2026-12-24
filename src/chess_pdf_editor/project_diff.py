@@ -125,6 +125,9 @@ class ProjectDiff:
     study_after: int = 0
     candidates_before: int = 0
     candidates_after: int = 0
+    #: O conteúdo, e não só a contagem: um comentário editado não muda o número.
+    study_changed: bool = False
+    candidates_changed: bool = False
     #: Ajustes que valem para o livro todo: `(nome, antes, depois)`.
     settings: list[tuple[str, object, object]] = field(default_factory=list)
 
@@ -142,6 +145,8 @@ class ProjectDiff:
             or self.erases_added
             or self.erases_removed
             or self.settings
+            or self.study_changed
+            or self.candidates_changed
         )
 
 
@@ -193,8 +198,8 @@ def _reasons(before: OverlayOperation, after: OverlayOperation) -> tuple[str, ..
     ):
         reasons.append(REASON_STYLE)
     if (
-        str(getattr(before, "side_to_move", "w")) != str(getattr(after, "side_to_move", "w"))
-        or int(getattr(before, "fullmove_number", 1)) != int(getattr(after, "fullmove_number", 1))
+        before.side_to_move != after.side_to_move
+        or before.fullmove_number != after.fullmove_number
     ):
         reasons.append(REASON_META)
     # `None` (segue a global) e `False` (recusa deste diagrama) sao estados
@@ -252,6 +257,8 @@ def diff_states(before: ProjectState, after: ProjectState) -> ProjectDiff:
         study_after=len(after.study_positions),
         candidates_before=len(before.candidates),
         candidates_after=len(after.candidates),
+        study_changed=before.study_positions != after.study_positions,
+        candidates_changed=before.candidates != after.candidates,
     )
     for op_before, op_after in matched:
         reasons = _reasons(op_before, op_after)
@@ -356,10 +363,18 @@ def format_diff(diff: ProjectDiff, limit: int = 40) -> str:
             f"apagamentos: {len(diff.erases_added)} adicionado(s), "
             f"{len(diff.erases_removed)} removido(s)"
         )
-    if diff.study_before != diff.study_after:
-        lines.append(f"posições de estudo: {diff.study_before} → {diff.study_after}")
-    if diff.candidates_before != diff.candidates_after:
-        lines.append(f"candidatos pendentes: {diff.candidates_before} → {diff.candidates_after}")
+    for changed, label, count_before, count_after in (
+        (diff.study_changed, "posições de estudo", diff.study_before, diff.study_after),
+        (
+            diff.candidates_changed,
+            "candidatos pendentes",
+            diff.candidates_before,
+            diff.candidates_after,
+        ),
+    ):
+        if changed:
+            same_count = " (conteúdo alterado)" if count_before == count_after else ""
+            lines.append(f"{label}: {count_before} → {count_after}{same_count}")
     for name, value_before, value_after in diff.settings:
         lines.append(f"ajuste {name}: {value_before} → {value_after}")
 

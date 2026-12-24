@@ -20,7 +20,6 @@ from chess_pdf_editor.legality import (
     SEVERITY_IMPOSSIBLE,
     SEVERITY_SUSPECT,
     audit,
-    has_findings,
     is_impossible,
     labels,
 )
@@ -49,7 +48,6 @@ def test_a_normal_position_has_nothing_to_say() -> None:
     assert audit(NORMAL, "w") == []
     assert audit(NORMAL, "b") == []
     assert is_impossible(NORMAL) is False
-    assert has_findings(NORMAL) is False
 
 
 def test_the_empty_board_is_not_an_error() -> None:
@@ -294,3 +292,25 @@ def test_the_report_carries_the_audit(tmp_path) -> None:
 
     assert any("impossível" in aviso for aviso in rows[0].avisos)
     assert rows[1].avisos == []
+
+
+@pytest.mark.parametrize("side", ["w", "b"])
+def test_a_position_illegal_for_different_reasons_on_each_side_is_impossible(side) -> None:
+    """Xeque triplo: com as brancas a jogar, o rei de quem não joga está em xeque; com
+    as pretas, são xeques demais. O aviso prometia que trocar o lado resolvia (§61)."""
+    xeque_triplo = "4k3/8/5N2/1B6/8/8/8/K3R3"
+    assert is_impossible(xeque_triplo, side)
+    assert "lado_a_jogar_trocado" not in [f.code for f in audit(xeque_triplo, side)]
+
+
+def test_exactly_as_many_promotions_as_missing_pawns_is_possible() -> None:
+    """Uma dama a mais e um peão a menos fecham a conta."""
+    assert is_impossible("rnbqkbnr/pppppppp/8/8/8/4Q3/PPPPPPP1/RNBQKBNR") is False
+    assert is_impossible("rnbqkbnr/pppppppp/8/8/8/4Q3/PPPPPPPP/RNBQKBNR") is True
+
+
+@pytest.mark.parametrize("side, name", [("w", "brancas"), ("b", "pretas")])
+def test_the_swapped_side_message_names_the_side(side, name) -> None:
+    board = "4k3/8/8/8/8/8/8/K3R3" if side == "w" else "4r2k/8/8/8/8/8/8/4K3"
+    (finding,) = audit(board, side)
+    assert finding.message.startswith(f"com as {name} a jogar")

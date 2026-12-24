@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -164,6 +165,8 @@ def main() -> int:
             print(f"  [ERRO] Falha ao abrir PDF: {exc}")
             continue
 
+        # Dois livros podem ter cada um o seu `projeto.json`: o caminho os distingue.
+        project_id = hashlib.sha1(str(project_path.resolve()).encode("utf-8")).hexdigest()[:8]
         try:
             for op_idx, op in enumerate(state.operations, start=1):
                 total_ops += 1
@@ -181,7 +184,7 @@ def main() -> int:
                     print(f"  [WARN] Retangulo invalido na op {op_idx}: {tuple(op.rect_pdf)}")
                     continue
 
-                image_name = f"{project_path.stem}_p{op.page_num + 1:03d}_op{op_idx:04d}.png"
+                image_name = f"{project_path.stem}_{project_id}_p{op.page_num + 1:03d}_op{op_idx:04d}.png"
                 image_path = image_dir / image_name
                 if args.skip_existing and image_path.exists():
                     png_bytes = image_path.read_bytes()

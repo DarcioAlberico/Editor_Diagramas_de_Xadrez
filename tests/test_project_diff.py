@@ -404,3 +404,89 @@ def test_default_and_explicit_no_are_different_states() -> None:
         _state([_op(include_lichess_link=False)]),
     )
     assert not igual.changed, "a mesma escolha virou mudanca"
+
+
+# ---------------------------------------------------------------------------
+# Estudo e candidatos (§61)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("campo, rotulo", [("study_positions", "estudo"), ("candidates", "candidatos")])
+def test_new_study_and_candidates_count_as_a_change(campo, rotulo) -> None:
+    """O resumo listava "0 → 1" e, logo abaixo, dizia que nada mudou."""
+    novo = StudyPosition(page_num=0, rect_pdf=RECT, fen=FEN) if campo == "study_positions" else _op()
+    diff = diff_states(_state(), _state(**{campo: [novo]}))
+    assert diff.has_changes
+    texto = format_diff(diff)
+    assert rotulo in texto and "nada mudou" not in texto
+
+
+def test_an_edited_study_comment_is_a_change() -> None:
+    antes = StudyPosition(page_num=0, rect_pdf=RECT, fen=FEN)
+    depois = StudyPosition(
+        page_num=0, rect_pdf=RECT, fen=FEN, move_comments={"e2e4": {"after": "melhor"}}
+    )
+    diff = diff_states(_state(study_positions=[antes]), _state(study_positions=[depois]))
+    assert diff.has_changes
+    assert "estudo" in format_diff(diff)
+
+
+def test_of_two_overlapping_diagrams_each_finds_its_best_match() -> None:
+    """O par mais sobreposto se resolve primeiro, esteja ele em que ordem estiver."""
+    near = _shift(RECT, dx=30.0)
+    before = _state([_op(fen=FEN, rect=RECT), _op(fen=OTHER_FEN, rect=near)])
+    after = _state([_op(fen=OTHER_FEN, rect=near), _op(fen=FEN, rect=RECT)])
+    diff = diff_states(before, after)
+    assert not diff.has_changes
+
+
+def test_an_erase_is_never_matched_twice() -> None:
+    erase = EraseOperation(page_num=0, rect_pdf=RECT)
+    diff = diff_states(_state(erase_operations=[erase, erase]), _state(erase_operations=[erase]))
+    assert len(diff.erases_removed) == 1
+    assert diff.erases_added == []
+
+
+def test_only_a_removed_diagram_is_already_a_change() -> None:
+    assert diff_states(_state([_op()]), _state()).has_changes
+
+
+def test_the_summary_cites_the_page_the_reader_sees() -> None:
+    before = _state([_op(page=2), _op(page=4)])
+    after = _state([_op(page=2, fen=OTHER_FEN), _op(page=6)])
+    lines = format_diff(diff_states(before, after)).splitlines()
+    assert lines[lines.index("adicionadas:") + 1].startswith("  pág 7 ")
+    assert lines[lines.index("removidas:") + 1].startswith("  pág 5 ")
+    assert lines[lines.index("alteradas:") + 1].startswith("  pág 3 ")
+
+
+def test_a_list_that_fits_does_not_claim_leftovers() -> None:
+    text = format_diff(diff_states(_state(), _state([_op(page=p) for p in range(5)])), limit=5)
+    assert "e mais" not in text
+
+
+def test_the_summary_mentions_erases_when_only_one_side_has_them() -> None:
+    erase = EraseOperation(page_num=0, rect_pdf=RECT)
+    alone = format_diff(diff_states(_state(), _state(erase_operations=[erase])))
+    assert "apagamento" in alone.lower()
+
+
+def test_same_count_with_other_content_is_said_in_words() -> None:
+    def _study(comment):
+        return StudyPosition(page_num=0, rect_pdf=RECT, fen=FEN, comment_before=comment)
+
+    edited = format_diff(
+        diff_states(_state(study_positions=[_study("a")]), _state(study_positions=[_study("b")]))
+    )
+    grown = format_diff(diff_states(_state(), _state(study_positions=[_study("a")])))
+    assert "(conteúdo alterado)" in edited
+    assert "(conteúdo alterado)" not in grown
+
+
+def test_a_diagram_split_in_two_is_one_match_and_one_addition() -> None:
+    """Um retângulo antigo não responde por dois novos, nem o contrário."""
+    near = _shift(RECT, dx=10.0)
+    one, two = _state([_op()]), _state([_op(), _op(rect=near)])
+    assert [op.rect_pdf for op in diff_states(one, two).added] == [near]
+    assert diff_states(one, two).changed == []
+    assert [op.rect_pdf for op in diff_states(two, one).removed] == [near]

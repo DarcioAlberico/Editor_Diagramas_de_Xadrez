@@ -25,12 +25,14 @@ contrato executável — é o que um leitor precisa saber antes de mexer aqui.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from PySide6 import QtCore, QtWidgets
 
 from . import legality
+from .background_job import open_progress, release_job, request_stop
 from .fen import extract_piece_placement, normalize_piece_placement, validate_piece_placement
 from .logging_config import get_logger
 from .pdf_service import crop_from_rendered_page
@@ -43,7 +45,7 @@ from .recognition_snapshot import (
     RunInfo,
     write_snapshot,
 )
-from .types import OverlayOperation
+from .types import OcrBoardResult, OcrPrediction, OverlayOperation, Rect
 from .workers import BatchOcrWorker
 
 logger = get_logger("app")
@@ -55,14 +57,15 @@ _JANELA_REQUER = (
     "operations", "candidates", "ocr_full_next_page",
     # widgets
     "page_widget", "board_editor", "fen_edit", "candidates_list", "candidates_label",
-    "candidates_section", "auto_apply_check", "op_border_spin",
+    "candidates_section", "auto_apply_check",
     "candidates_only_uncertain", "candidates_threshold_spin", "candidates_worst_first",
     "save_recognition_json_check",
     "btn_apply_candidate", "btn_discard_candidate",
     "btn_apply_all_candidates", "btn_discard_all_candidates",
     # colaboração
     "_commit_history", "_refresh_page_overlays", "_schedule_preview_refresh",
-    "_update_edit_context_state", "_current_whiteout_padding", "_current_fen_defaults",
+    "_update_edit_context_state", "_current_style_proposal", "_current_fen_defaults",
+    "_new_operation", "_mark_project_dirty",
     "_sync_candidates_tab",
     "_make_engine", "_confirm_remote_upload", "_engine_mode", "_local_model_path",
     "_ocr_endpoint", "_draft_operation", "_anchor_from_selection", "_set_position_anchor",
@@ -85,50 +88,21 @@ class RecognitionMixin:
         if not self._confirm_remote_upload("Reconhecer seleção", 1):
             return
 
-        cursor_set = False
-        try:
-            engine = self._make_engine()
-            crop_png = crop_from_rendered_page(self.current_render.image_png, selection)
-            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
-            cursor_set = True
-            # A seleção já é o tabuleiro: se o detector não achar contorno, o motor
-            # local lê a imagem inteira em vez de devolver "nada encontrado".
-            prediction = engine.predict(
-                crop_png,
-                filename="selection.png",
-                assume_whole_image=True,
-            )
-        except RecognitionError as exc:
-            QtWidgets.QMessageBox.warning(self, "Falha OCR", str(exc))
-            return
-        except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Erro OCR", str(exc))
-            return
-        finally:
-            if cursor_set:
-                QtWidgets.QApplication.restoreOverrideCursor()
-
-        if not prediction.results:
-            QtWidgets.QMessageBox.information(self, "OCR", "Nenhum tabuleiro detectado na seleção.")
+        # A seleção já é o tabuleiro: se o detector não achar contorno, o motor
+        # local lê a imagem inteira em vez de devolver "nada encontrado".
+        prediction = self._predict_or_warn(
+            lambda: crop_from_rendered_page(self.current_render.image_png, selection),
+            "Nenhum tabuleiro detectado na seleção.",
+            filename="selection.png",
+            assume_whole_image=True,
+        )
+        if prediction is None:
             return
 
         best = prediction.results[0]
-        self._last_ocr_result = best
-        self._loading_ui = True
-        self.board_editor.set_piece_placement(best.fen)
-        self.fen_edit.setText(best.fen)
-        self._loading_ui = False
-        self._update_warnings(best.fen)
-        self._update_edit_context_state()
+        self._show_ocr_result(best, best.fen)
 
-        sx0, sy0, sx1, sy1 = selection
-        sw = max(1.0, sx1 - sx0)
-        sh = max(1.0, sy1 - sy0)
-        rx0 = sx0 + (best.xc - best.width / 2.0) * sw
-        ry0 = sy0 + (best.yc - best.height / 2.0) * sh
-        rx1 = sx0 + (best.xc + best.width / 2.0) * sw
-        ry1 = sy0 + (best.yc + best.height / 2.0) * sh
-        self.page_widget.set_selection_rect((rx0, ry0, rx1, ry1))
+        self.page_widget.set_selection_rect(best.rect_in(selection))
         # A posicao reconhecida pertence a esta area: libera a previa do rascunho.
         self._anchor_from_selection()
         self._schedule_preview_refresh(immediate=True)
@@ -150,73 +124,76 @@ class RecognitionMixin:
         if not self._confirm_remote_upload("Reconhecer página", 1):
             return
 
-        cursor_set = False
-        try:
-            engine = self._make_engine()
-            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
-            cursor_set = True
-            prediction = engine.predict(
-                self.current_render.image_png,
-                filename=f"page_{self.current_page + 1}.png",
-            )
-        except RecognitionError as exc:
-            QtWidgets.QMessageBox.warning(self, "Falha OCR", str(exc))
-            return
-        except Exception as exc:
-            QtWidgets.QMessageBox.warning(self, "Erro OCR", str(exc))
-            return
-        finally:
-            if cursor_set:
-                QtWidgets.QApplication.restoreOverrideCursor()
-
-        if not prediction.results:
-            QtWidgets.QMessageBox.information(self, "OCR", "Nenhum tabuleiro detectado nesta página.")
+        prediction = self._predict_or_warn(
+            lambda: self.current_render.image_png,
+            "Nenhum tabuleiro detectado nesta página.",
+            filename=f"page_{self.current_page + 1}.png",
+        )
+        if prediction is None:
             return
 
         auto_apply = self.auto_apply_check.isChecked()
+        added_count, first_rect = self._collect_page_detections(prediction.results, auto_apply)
+        skipped_count = len(prediction.results) - added_count
+        self._finish_page_recognition(added_count, skipped_count, first_rect, auto_apply)
+
+    def _predict_or_warn(
+        self, image: Callable[[], bytes], nothing_found: str, **kwargs
+    ) -> Optional[OcrPrediction]:
+        """Reconhece com o cursor de espera; o que der errado é dito aqui, e volta `None`."""
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        failure = None
+        try:
+            prediction = self._make_engine().predict(image(), **kwargs)
+        except RecognitionError as exc:
+            failure = ("Falha OCR", str(exc))
+        except Exception as exc:
+            logger.warning("Falha inesperada no reconhecimento", exc_info=True)
+            failure = ("Erro OCR", str(exc))
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+
+        if failure:
+            QtWidgets.QMessageBox.warning(self, *failure)
+            return None
+        if not prediction.results:
+            QtWidgets.QMessageBox.information(self, "OCR", nothing_found)
+            return None
+        return prediction
+
+    def _show_ocr_result(self, result: OcrBoardResult, piece_placement: str) -> None:
+        self._last_ocr_result = result
+        self._loading_ui = True
+        self.board_editor.set_piece_placement(piece_placement)
+        self.fen_edit.setText(piece_placement)
+        self._loading_ui = False
+        self._update_warnings(piece_placement)
+        self._update_edit_context_state()
+
+    def _collect_page_detections(
+        self, results: list[OcrBoardResult], auto_apply: bool
+    ) -> tuple[int, Optional[Rect]]:
+        """Guarda os diagramas novos e mostra o primeiro. Volta quantos e onde ele está."""
         added_count = 0
-        skipped_count = 0
-        first_rect: Optional[tuple[float, float, float, float]] = None
-        for result in prediction.results:
+        first_rect: Optional[Rect] = None
+        page_image = (
+            0.0, 0.0, float(self.current_render.width_px), float(self.current_render.height_px)
+        )
+        for result in results:
             try:
                 piece_placement = normalize_piece_placement(extract_piece_placement(result.fen))
                 validate_piece_placement(piece_placement)
             except Exception:
-                skipped_count += 1
                 continue
 
-            sw = max(1.0, float(self.current_render.width_px))
-            sh = max(1.0, float(self.current_render.height_px))
-            rect_img = (
-                (result.xc - result.width / 2.0) * sw,
-                (result.yc - result.height / 2.0) * sh,
-                (result.xc + result.width / 2.0) * sw,
-                (result.yc + result.height / 2.0) * sh,
-            )
+            rect_img = result.rect_in(page_image)
             rect_pdf = self.pdf_service.image_rect_to_pdf_rect(
                 self.current_page,
                 rect_img,
                 self.current_render.matrix,
             )
-            pad_left, pad_top, pad_right, pad_bottom = self._current_whiteout_padding()
-            side_to_move, fullmove_number = self._current_fen_defaults()
-            op = OverlayOperation(
-                page_num=self.current_page,
-                rect_pdf=rect_pdf,
-                fen=piece_placement,
-                side_to_move=side_to_move,
-                fullmove_number=fullmove_number,
-                source="ocr-page",
-                confidence=result.confidence,
-                whiteout_padding_pt=(pad_left + pad_top + pad_right + pad_bottom) / 4.0,
-                whiteout_padding_left_pt=pad_left,
-                whiteout_padding_top_pt=pad_top,
-                whiteout_padding_right_pt=pad_right,
-                whiteout_padding_bottom_pt=pad_bottom,
-                border_width_pt=float(self.op_border_spin.value()),
-            )
+            op = self._new_operation(rect_pdf, piece_placement, "ocr-page", result.confidence)
             if self._has_similar_operation(op):
-                skipped_count += 1
                 continue
             if auto_apply:
                 self.operations.append(op)
@@ -226,13 +203,16 @@ class RecognitionMixin:
             added_count += 1
             if first_rect is None:
                 first_rect = rect_img
-                self._last_ocr_result = result
-                self._loading_ui = True
-                self.board_editor.set_piece_placement(piece_placement)
-                self.fen_edit.setText(piece_placement)
-                self._loading_ui = False
-                self._update_warnings(piece_placement)
+                self._show_ocr_result(result, piece_placement)
+        return added_count, first_rect
 
+    def _finish_page_recognition(
+        self,
+        added_count: int,
+        skipped_count: int,
+        first_rect: Optional[Rect],
+        auto_apply: bool,
+    ) -> None:
         self._refresh_operations_list()
         self._refresh_candidates_list()
         self._refresh_page_overlays()
@@ -390,7 +370,6 @@ class RecognitionMixin:
 
         # Congelado no inicio do lote: mudar o estilo no meio da execucao nao
         # pode fazer metade das deteccoes sair com outro padding.
-        pad_left, pad_top, pad_right, pad_bottom = self._current_whiteout_padding()
         side_to_move, fullmove_number = self._current_fen_defaults()
         self._ocr_batch = {
             "auto_apply": self.auto_apply_check.isChecked(),
@@ -401,30 +380,20 @@ class RecognitionMixin:
             "skipped_too_large": 0,
             "pages_with_hits": 0,
             "errors": 0,
-            "padding": (pad_left, pad_top, pad_right, pad_bottom),
+            "last_error": "",
+            "style": self._current_style_proposal(),
             "side_to_move": side_to_move,
             "fullmove_number": fullmove_number,
-            "border_width_pt": float(self.op_border_spin.value()),
             "max_area_ratio": 0.50,
         }
 
-        progress = QtWidgets.QProgressDialog(
-            "Reconhecendo diagramas no PDF inteiro...",
-            "Cancelar",
-            0,
-            remaining_pages,
+        self._ocr_progress = open_progress(
             self,
+            "OCR em lote",
+            "Reconhecendo diagramas no PDF inteiro...",
+            remaining_pages,
+            self._cancel_batch_ocr,
         )
-        progress.setWindowTitle("OCR em lote")
-        progress.setWindowModality(QtCore.Qt.WindowModal)
-        progress.setMinimumDuration(0)
-        # O ciclo de vida do dialogo e nosso: ele so fecha quando o worker
-        # confirmar que terminou, senao um cancelamento deixaria a thread orfa.
-        progress.setAutoClose(False)
-        progress.setAutoReset(False)
-        progress.setValue(0)
-        progress.canceled.connect(self._cancel_batch_ocr)
-        self._ocr_progress = progress
 
         worker = BatchOcrWorker(
             self.current_pdf_path,
@@ -445,10 +414,9 @@ class RecognitionMixin:
         worker.start()
 
     def _cancel_batch_ocr(self) -> None:
-        if self._ocr_worker is not None:
-            self._ocr_worker.cancel()
-        if self._ocr_progress is not None:
-            self._ocr_progress.setLabelText("Cancelando após a página atual...")
+        request_stop(
+            self._ocr_worker, self._ocr_progress, "Cancelando após a página atual..."
+        )
 
     def _on_batch_ocr_progress(self, page_num: int, total: int) -> None:
         if self._ocr_progress is None:
@@ -461,6 +429,7 @@ class RecognitionMixin:
 
     def _on_batch_ocr_page_failed(self, page_num: int, message: str) -> None:
         self._ocr_batch["errors"] += 1
+        self._ocr_batch["last_error"] = message
         logger.warning("OCR em lote falhou na página %d: %s", page_num + 1, message)
 
     def _on_batch_ocr_page_done(self, page_num: int, detections: list) -> None:
@@ -468,7 +437,6 @@ class RecognitionMixin:
             return
         batch = self._ocr_batch
         batch["pages_with_hits"] += 1
-        pad_left, pad_top, pad_right, pad_bottom = batch["padding"]
         auto_apply = batch["auto_apply"]
         touches_current_page = False
 
@@ -494,13 +462,8 @@ class RecognitionMixin:
                 fullmove_number=batch["fullmove_number"],
                 source="ocr-auto",
                 confidence=detection.confidence,
-                whiteout_padding_pt=(pad_left + pad_top + pad_right + pad_bottom) / 4.0,
-                whiteout_padding_left_pt=pad_left,
-                whiteout_padding_top_pt=pad_top,
-                whiteout_padding_right_pt=pad_right,
-                whiteout_padding_bottom_pt=pad_bottom,
-                border_width_pt=batch["border_width_pt"],
             )
+            batch["style"].apply_in_place(op)
             if self._has_similar_operation(op):
                 batch["skipped"] += 1
                 continue
@@ -511,6 +474,9 @@ class RecognitionMixin:
                 op.source = "ocr-auto-candidato"
                 self.candidates.append(op)
             batch["added"] += 1
+            # Ja e trabalho: sem isto o autosave so via o lote depois da ultima pagina,
+            # e uma queda no meio levava tudo (§61).
+            self._mark_project_dirty()
             if op.page_num == self.current_page:
                 touches_current_page = True
 
@@ -520,24 +486,34 @@ class RecognitionMixin:
         if touches_current_page:
             self._refresh_page_overlays()
 
+    @staticmethod
+    def _batch_ocr_status(batch: dict, next_page: int, canceled: bool) -> str:
+        label = "aplicadas" if batch["auto_apply"] else "candidatos"
+        stopped = next_page < batch["total_pages"]
+        status = (
+            f"OCR em lote {'interrompido' if stopped else 'concluído'}. "
+            f"{label}={batch['added']}, ignoradas={batch['skipped']}, "
+            f"grandes_descartadas={batch['skipped_too_large']}, "
+            f"páginas com detecção={batch['pages_with_hits']}, falhas={batch['errors']}"
+        )
+        if stopped:
+            motivo = "cancelado pelo usuário" if canceled else batch["last_error"]
+            status += f" ({motivo}; retomada na página {next_page + 1})"
+        return status
+
     def _on_batch_ocr_completed(self, next_page: int, canceled: bool) -> None:
         batch = self._ocr_batch
         total_pages = batch["total_pages"]
         auto_apply = batch["auto_apply"]
         added_count = batch["added"]
 
-        if self._ocr_progress is not None:
-            self._ocr_progress.close()
-            self._ocr_progress = None
-        if self._ocr_worker is not None:
-            self._ocr_worker.wait()
-            self._ocr_worker.deleteLater()
-            self._ocr_worker = None
+        release_job(self._ocr_worker, self._ocr_progress)
+        self._ocr_worker = self._ocr_progress = None
 
-        if canceled:
-            self.ocr_full_next_page = max(0, min(int(next_page), total_pages - 1))
-        else:
-            self.ocr_full_next_page = 0
+        # Pela página em que parou, e não por `canceled`: um motor que não constrói
+        # também para antes do fim, e era anunciado como lote concluído (§61).
+        stopped = int(next_page) < total_pages
+        self.ocr_full_next_page = int(next_page) if stopped else 0
 
         self._refresh_operations_list()
         self._refresh_candidates_list()
@@ -549,12 +525,12 @@ class RecognitionMixin:
             )
         self._mark_project_dirty()
 
-        gravado = ""
+        status = self._batch_ocr_status(batch, int(next_page), canceled)
         if added_count:
             # Cancelado grava igual, e é o caso que mais importa: quem para o lote
             # na página 400 tem 400 páginas de trabalho para não perder.
-            ultima = self.ocr_full_next_page if canceled else total_pages
-            gravado = self._save_recognition_snapshot(
+            ultima = int(next_page)
+            status += self._save_recognition_snapshot(
                 RunInfo(
                     origem=KIND_BOOK,
                     destino=self._snapshot_target(auto_apply),
@@ -568,15 +544,6 @@ class RecognitionMixin:
                 )
             )
 
-        label = "aplicadas" if auto_apply else "candidatos"
-        status = (
-            f"OCR em lote concluído. {label}={added_count}, ignoradas={batch['skipped']}, "
-            f"grandes_descartadas={batch['skipped_too_large']}, "
-            f"páginas com detecção={batch['pages_with_hits']}, falhas={batch['errors']}"
-        )
-        if canceled:
-            status += f" (cancelado pelo usuário; retomada na página {self.ocr_full_next_page + 1})"
-        status += gravado
         if not auto_apply and added_count:
             status += ". Confira os candidatos antes de aplicar."
         self.statusBar().showMessage(status)
@@ -777,6 +744,7 @@ class RecognitionMixin:
         if not (0 <= idx < len(self.candidates)) or not self.pdf_service:
             return
         candidate = self.candidates[idx]
+        self._last_ocr_result = None
         self.current_page = min(max(0, candidate.page_num), self.pdf_service.page_count - 1)
         self._render_current_page()
         if self.current_render:
@@ -820,7 +788,15 @@ class RecognitionMixin:
             and draft.page_num == candidate.page_num
             and self._rect_iou(draft.rect_pdf, candidate.rect_pdf) >= 0.40
         ):
-            applied = draft
+            # A tela manda na posicao e no estilo; o que ela nao mostra — de onde a
+            # leitura veio, a escolha de link — continua sendo do candidato (§61).
+            untouched = draft.fen == candidate.fen
+            applied = replace(
+                draft,
+                source=candidate.source if untouched else "manual",
+                confidence=candidate.confidence if untouched else None,
+                include_lichess_link=candidate.include_lichess_link,
+            )
         self.operations.append(applied)
         del self.candidates[idx]
         self._refresh_operations_list()

@@ -12,3 +12,8 @@ tmp*.png
 # Saida do PyInstaller (Sprint 8.1): `dist/` passa de 2 GB com torch e Qt dentro.
 build/
 dist/
+# Metricas de qualidade (coverage, CRAP, duplicacao, mutacao).
+.coverage
+.metrics/
+/target/
+/coverage/

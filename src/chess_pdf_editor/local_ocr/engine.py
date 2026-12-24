@@ -59,11 +59,6 @@ def _load_shared_model(model_path: Path, device: str):
         return _MODEL_CACHE[key]
 
 
-def clear_model_cache() -> None:
-    with _MODEL_LOCK:
-        _MODEL_CACHE.clear()
-
-
 def _png_to_rgb(image_png: bytes):
     import numpy as np
     from PIL import Image
@@ -319,14 +314,3 @@ class LocalRecognizer:
             message=None if results else "Nenhum tabuleiro detectado localmente.",
             results=results,
         )
-
-    # -- snap da seleção (§6.2) ---------------------------------------
-
-    def refine_rect(
-        self,
-        image_png: bytes,
-        rect_img: Rect,
-        margin_ratio: float = 0.30,
-    ) -> Optional[Rect]:
-        """Ver `refine_rect` no módulo — aqui só para quem já tem o reconhecedor."""
-        return refine_rect(image_png, rect_img, margin_ratio=margin_ratio)

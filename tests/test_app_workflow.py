@@ -1,6 +1,7 @@
 """Sprint 5 no app real: workers, undo/redo e autosave (Qt offscreen)."""
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,7 @@ def _install_fake_batch_ocr(
     confidence=0.91,
     rect_pdf=DIAGRAM_RECT,
     delay_sec: float = 0.0,
+    gate=None,
 ):
     """Troca o motor de reconhecimento *dentro do worker* por um dublê determinístico.
 
@@ -44,6 +46,10 @@ def _install_fake_batch_ocr(
     `delay_sec` simula a latência do serviço real. Sem ela um lote de N páginas
     termina antes do teste conseguir cancelar, e o teste passaria sem nunca ter
     exercitado o cancelamento.
+
+    `gate` (um `threading.Event`) segura o lote da segunda página em diante até o teste
+    abrir. É o que usar quando o teste precisa agir **no meio** do lote: com atraso, uma
+    máquina lenta processa a primeira detecção quando o lote já acabou (CI do Windows).
 
     Devolve a lista de threads em que `predict` rodou — é assim que se prova que
     o trabalho saiu mesmo da thread da UI.
@@ -67,13 +73,12 @@ def _install_fake_batch_ocr(
     class _FakeEngine:
         name = "fake"
 
-        def uses_network(self) -> bool:
-            return False
-
         def predict(self, image_bytes, filename="board.png", assume_whole_image=False):
             threads_used.append(QtCore.QThread.currentThread())
             if delay_sec:
                 _time.sleep(delay_sec)
+            if gate is not None and len(threads_used) > 1:
+                gate.wait(20.0)
             return OcrPrediction(request_id="fake", status=200, message=None, results=[result])
 
     monkeypatch.setattr(workers_module, "make_engine", lambda *a, **k: _FakeEngine())
@@ -153,14 +158,15 @@ def test_batch_ocr_places_the_diagram_where_it_was_detected(
 def test_batch_ocr_can_be_canceled_and_resumed(main_window, qapp, tmp_path, monkeypatch, no_modals) -> None:
     _open(main_window, tmp_path, pages=6)
     main_window.auto_apply_check.setChecked(False)
-    # Latência simulada: sem ela o lote termina antes do cancelamento e o teste
-    # passaria sem exercitar nada.
-    _install_fake_batch_ocr(monkeypatch, delay_sec=0.15)
+    # Sem segurar o lote ele pode terminar antes do cancelamento.
+    gate = threading.Event()
+    _install_fake_batch_ocr(monkeypatch, gate=gate)
 
     main_window._recognize_full_pdf()
     # Cancela assim que a primeira página tiver sido processada.
     assert process_until(qapp, lambda: len(main_window.candidates) >= 1, timeout_sec=10.0)
     main_window._cancel_batch_ocr()
+    gate.set()
 
     assert process_until(qapp, lambda: main_window._ocr_worker is None)
     assert main_window.ocr_full_next_page > 0, "sem ponto de retomada"

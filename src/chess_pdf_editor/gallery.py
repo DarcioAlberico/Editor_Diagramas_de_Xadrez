@@ -42,15 +42,23 @@ from typing import Optional, Sequence
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from .diagram_dialogs import (
+    KIND_CANDIDATE,
+    KIND_OPERATION,
+    DiagramFieldsMixin,
+    RenderWorkerMixin,
+    disable_auto_default,
+)
 from .logging_config import get_logger
 from .pdf_service import PdfService
 from .theme import DESTRUCTIVE_BUTTON_STYLE
-from .types import EraseOperation, OverlayOperation, Rect
+from .types import (
+    EraseOperation,
+    OverlayOperation,
+    Rect,
+)
 
 logger = get_logger("gallery")
-
-KIND_OPERATION = "operation"
-KIND_CANDIDATE = "candidate"
 
 #: Lado de cada miniatura, em pixels.
 THUMB_SIZE = 150
@@ -294,7 +302,7 @@ def compose_pair(before_png: bytes, after_png: bytes, size: int = THUMB_SIZE) ->
     return canvas
 
 
-class GalleryDialog(QtWidgets.QDialog):
+class GalleryDialog(RenderWorkerMixin, DiagramFieldsMixin, QtWidgets.QDialog):
     """Grade com todos os diagramas do livro, antes e depois."""
 
     #: (tipo, índice) do diagrama escolhido
@@ -325,7 +333,6 @@ class GalleryDialog(QtWidgets.QDialog):
 
         self._items = build_items(operations, candidates)
         self._rows: dict[tuple[str, int], int] = {}
-        self._worker: Optional[GalleryWorker] = None
 
         # Guardados por **referência**: os objetos aqui são os mesmos da janela
         # principal, então o rodapé edita o diagrama de verdade e não uma cópia
@@ -333,7 +340,6 @@ class GalleryDialog(QtWidgets.QDialog):
         self._operations = operations
         self._candidates = candidates
         self._global_lichess = bool(include_lichess_link)
-        self._loading_footer = False
         #: Miniaturas a refazer quando o render principal terminar (ver
         #: `_queue_thumbnail_refresh`).
         self._dirty_keys: set[tuple[str, int]] = set()
@@ -380,6 +386,7 @@ class GalleryDialog(QtWidgets.QDialog):
         layout.addWidget(self.progress_bar)
         layout.addWidget(self._build_footer())
         layout.addWidget(buttons)
+        disable_auto_default(self)
 
         self._populate_placeholders()
         if self._items:
@@ -454,7 +461,6 @@ class GalleryDialog(QtWidgets.QDialog):
 
         bar = QtWidgets.QWidget()
         bar.setLayout(row)
-        self.filter_bar = bar
         return bar
 
     def _clear_filter(self) -> None:
@@ -563,35 +569,7 @@ class GalleryDialog(QtWidgets.QDialog):
         self.footer_label = QtWidgets.QLabel("Nenhum diagrama selecionado")
         self.footer_label.setStyleSheet("QLabel { font-weight: 600; }")
 
-        self.side_combo = QtWidgets.QComboBox()
-        self.side_combo.addItem("Brancas", "w")
-        self.side_combo.addItem("Pretas", "b")
-        self.side_combo.currentIndexChanged.connect(self._apply_footer_to_entry)
-
-        self.move_spin = QtWidgets.QSpinBox()
-        self.move_spin.setRange(1, 9999)
-        self.move_spin.valueChanged.connect(self._apply_footer_to_entry)
-
-        # Três estados, como o campo do modelo: "Padrão" é o que deixa a opção
-        # global valer, e é diferente de um "Não" escolhido para este diagrama.
-        self.lichess_combo = QtWidgets.QComboBox()
-        self.lichess_combo.addItem("Padrão", None)
-        self.lichess_combo.addItem("Com link", True)
-        self.lichess_combo.addItem("Sem link", False)
-        self.lichess_combo.currentIndexChanged.connect(self._apply_footer_to_entry)
-
-        self.border_spin = QtWidgets.QDoubleSpinBox()
-        self.border_spin.setRange(0.0, 10.0)
-        self.border_spin.setSingleStep(0.25)
-        self.border_spin.setSuffix(" pt")
-        self.border_spin.valueChanged.connect(self._apply_footer_to_entry)
-
-        self._footer_fields = (
-            self.side_combo,
-            self.move_spin,
-            self.lichess_combo,
-            self.border_spin,
-        )
+        self._build_diagram_fields(self._on_footer_edited)
 
         row = QtWidgets.QHBoxLayout()
         row.addWidget(QtWidgets.QLabel("Vez de jogar"))
@@ -747,16 +725,6 @@ class GalleryDialog(QtWidgets.QDialog):
         )
         self.batch_edited.emit(tocados)
 
-    def _entry_at(self, key: Optional[tuple[str, int]]) -> Optional[OverlayOperation]:
-        """A operação por trás de uma chave da grade, ou `None`."""
-        if not key:
-            return None
-        kind, index = str(key[0]), int(key[1])
-        origem = self._operations if kind == KIND_OPERATION else self._candidates
-        if 0 <= index < len(origem):
-            return origem[index]
-        return None
-
     def _selected_key(self) -> Optional[tuple[str, int]]:
         item = self.list_widget.currentItem()
         if item is None:
@@ -789,24 +757,9 @@ class GalleryDialog(QtWidgets.QDialog):
         self.footer_label.setText(
             f"{rotulo} {index + 1:03d} · pág {entry.page_num + 1} · {entry.fen[:28]}"
         )
-        # A guarda é o que impede o preenchimento de disparar `valueChanged` e
-        # gravar de volta no objeto que acabou de ser lido — com o efeito colateral
-        # de marcar o projeto como alterado só por clicar numa miniatura.
-        self._loading_footer = True
-        try:
-            self.side_combo.setCurrentIndex(0 if entry.side_to_move != "b" else 1)
-            self.move_spin.setValue(max(1, int(entry.fullmove_number)))
-            escolha = getattr(entry, "include_lichess_link", None)
-            self.lichess_combo.setCurrentIndex(
-                {None: 0, True: 1, False: 2}[None if escolha is None else bool(escolha)]
-            )
-            self.border_spin.setValue(float(getattr(entry, "border_width_pt", 0.0)))
-        finally:
-            self._loading_footer = False
+        self._load_diagram_fields(entry)
 
-    def _apply_footer_to_entry(self) -> None:
-        if self._loading_footer:
-            return
+    def _on_footer_edited(self, name: str) -> None:
         # Com vários selecionados o rodapé deixa de ser "edite este" e passa a ser
         # "valores a aplicar": quem grava é o botão do lote. Sem esta guarda, montar
         # os valores para o lote editava de passagem o item corrente, e o usuário
@@ -819,10 +772,7 @@ class GalleryDialog(QtWidgets.QDialog):
         if entry is None or key is None:
             return
 
-        entry.side_to_move = str(self.side_combo.currentData() or "w")
-        entry.fullmove_number = max(1, int(self.move_spin.value()))
-        entry.include_lichess_link = self.lichess_combo.currentData()
-        entry.border_width_pt = float(self.border_spin.value())
+        self._store_diagram_field(entry, name)
 
         self._refresh_caption(key)
         self._queue_thumbnail_refresh(key)
@@ -1012,12 +962,7 @@ class GalleryDialog(QtWidgets.QDialog):
             erase_coordinates=erase_coordinates,
             parent=self,
         )
-        worker.thumbnail_ready.connect(self._on_thumbnail_ready)
-        worker.progress.connect(self._on_progress)
-        worker.item_failed.connect(self._on_item_failed)
-        worker.completed.connect(self._on_completed)
-        self._worker = worker
-        worker.start()
+        self._launch_worker(worker)
 
     # -- sinais do worker ----------------------------------------------
 
@@ -1038,20 +983,13 @@ class GalleryDialog(QtWidgets.QDialog):
         del key
         logger.warning("Miniatura da galeria falhou: %s", message)
 
-    def _on_completed(self, canceled: bool) -> None:
+    def _on_completed(self) -> None:
         self.progress_bar.setVisible(False)
-        if not canceled:
-            # Pelo `_update_status`, não por texto direto: com filtro ligado, a frase
-            # fixa apagaria a contagem do recorte e diria que estão todos à vista.
-            self._update_status()
-        self._worker = None
-        # Edições feitas enquanto o render corria esperam aqui. Cancelado também
-        # esvazia a fila: quem cancelou fechou a janela, e refazer miniatura para
-        # um diálogo que está indo embora é trabalho para ninguém ver.
-        if canceled:
-            self._dirty_keys.clear()
-        else:
-            self._flush_thumbnail_refresh()
+        # Pelo `_update_status`, não por texto direto: com filtro ligado, a frase
+        # fixa apagaria a contagem do recorte e diria que estão todos à vista.
+        self._update_status()
+        # Edições feitas enquanto o render corria esperam aqui.
+        self._flush_thumbnail_refresh()
 
     # -- interação -----------------------------------------------------
 
@@ -1068,23 +1006,6 @@ class GalleryDialog(QtWidgets.QDialog):
             return
         kind, index = key
         self.entry_activated.emit(str(kind), int(index))
-
-    def stop_worker(self) -> None:
-        """Para o render e espera a thread sair.
-
-        Sem isto, fechar a galeria no meio de um livro grande deixaria uma
-        `QThread` viva mexendo num diálogo já destruído — a mesma lição do
-        `closeEvent` do Sprint 5.1.
-        """
-        worker = self._worker
-        if worker is None:
-            return
-        worker.cancel()
-        if not worker.wait(5000):  # pragma: no cover - só num render patológico
-            logger.warning("Worker da galeria não terminou em 5s; encerrando à força")
-            worker.terminate()
-            worker.wait(1000)
-        self._worker = None
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
         self.stop_worker()

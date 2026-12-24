@@ -167,7 +167,12 @@ def export_diagrams(
             on_progress(done, total)
 
     if write_index and rows:
-        result.index_path = _write_index(directory / INDEX_NAME, rows)
+        try:
+            result.index_path = _write_index(directory / INDEX_NAME, rows)
+        except OSError as exc:
+            # Aberto no Excel, por exemplo. Os diagramas já estão gravados.
+            logger.warning("Índice não gravado", exc_info=True)
+            result.failed.append((INDEX_NAME, str(exc)))
 
     logger.info(
         "Diagramas exportados: %d de %d em %s (formato %s, %d falha(s), cancelado=%s)",

@@ -54,7 +54,13 @@ from typing import Optional, Sequence
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import legality
-from .gallery import KIND_OPERATION, GalleryItem, GalleryWorker, build_items
+from .diagram_dialogs import (
+    KIND_OPERATION,
+    DiagramFieldsMixin,
+    RenderWorkerMixin,
+    disable_auto_default,
+)
+from .gallery import GalleryItem, GalleryWorker, build_items
 from .logging_config import get_logger
 from .pdf_service import operation_full_fen, operation_lichess_url, wants_lichess_link
 from .theme import PRIMARY_BUTTON_STYLE, SECTION_STYLE, warning_text_color
@@ -76,7 +82,7 @@ NAV_MARGIN_RATIO = 0.20
 MIN_IMAGE_HEIGHT = 220
 
 
-class DiagramNavigatorDialog(QtWidgets.QDialog):
+class DiagramNavigatorDialog(RenderWorkerMixin, DiagramFieldsMixin, QtWidgets.QDialog):
     """Um diagrama por vez: como está no PDF, como vai ficar, e as etiquetas."""
 
     #: (tipo, índice) do diagrama a mostrar na janela principal.
@@ -120,10 +126,6 @@ class DiagramNavigatorDialog(QtWidgets.QDialog):
 
         self._items = build_items(operations, candidates)
         self._position = self._position_of(start_key)
-        self._worker: Optional[GalleryWorker] = None
-        #: Guarda contra o preenchimento dos campos gravar de volta no objeto que
-        #: acabou de ser lido — e marcar o projeto como alterado por navegar.
-        self._loading = False
         self._pending_edit_key: Optional[tuple[str, int]] = None
 
         self._edit_timer = QtCore.QTimer(self)
@@ -147,23 +149,10 @@ class DiagramNavigatorDialog(QtWidgets.QDialog):
         layout.addWidget(self._build_tags_box())
         layout.addWidget(self._build_buttons())
 
-        self._disable_auto_default()
+        disable_auto_default(self)
         self._show_current()
 
     # -- montagem ------------------------------------------------------
-
-    def _disable_auto_default(self) -> None:
-        """Nenhum botão responde ao Enter.
-
-        Num `QDialog` todo `QPushButton` nasce `autoDefault`, e o campo com foco
-        ao abrir é o da posição. Enter depois de digitar "147" acionaria o
-        primeiro botão da janela em vez de confirmar o número — no melhor caso
-        `Anterior`, no pior `Fechar`. Aqui Enter não tem o que acionar: o spin já
-        aplica o valor enquanto se digita.
-        """
-        for button in self.findChildren(QtWidgets.QPushButton):
-            button.setAutoDefault(False)
-            button.setDefault(False)
 
     def _build_nav_bar(self) -> QtWidgets.QWidget:
         """Anterior/próximo, o "n de N" e o rótulo do diagrama corrente.
@@ -207,7 +196,6 @@ class DiagramNavigatorDialog(QtWidgets.QDialog):
 
         bar = QtWidgets.QWidget()
         bar.setLayout(row)
-        self.nav_bar = bar
         return bar
 
     def _build_tags_box(self) -> QtWidgets.QWidget:
@@ -218,30 +206,9 @@ class DiagramNavigatorDialog(QtWidgets.QDialog):
         linha. Padding continua de fora, aqui como na galeria: são quatro números,
         e quatro números pedem o formulário da aba `Ajustes`, não uma barra.
         """
-        self.side_combo = QtWidgets.QComboBox()
-        self.side_combo.addItem("Brancas", "w")
-        self.side_combo.addItem("Pretas", "b")
+        self._build_diagram_fields(self._on_field_edited)
         self.side_combo.setToolTip("De quem é a vez na posição — vai para a FEN do link")
-        self.side_combo.currentIndexChanged.connect(self._apply_fields_to_entry)
-
-        self.move_spin = QtWidgets.QSpinBox()
-        self.move_spin.setRange(1, 9999)
         self.move_spin.setToolTip("Número do lance impresso no livro")
-        self.move_spin.valueChanged.connect(self._apply_fields_to_entry)
-
-        # Três estados, como o campo do modelo: `Padrão` deixa a opção global
-        # valer, e é diferente de um `Não` escolhido para este diagrama (§52.1).
-        self.lichess_combo = QtWidgets.QComboBox()
-        self.lichess_combo.addItem("Padrão", None)
-        self.lichess_combo.addItem("Com link", True)
-        self.lichess_combo.addItem("Sem link", False)
-        self.lichess_combo.currentIndexChanged.connect(self._apply_fields_to_entry)
-
-        self.border_spin = QtWidgets.QDoubleSpinBox()
-        self.border_spin.setRange(0.0, 10.0)
-        self.border_spin.setSingleStep(0.25)
-        self.border_spin.setSuffix(" pt")
-        self.border_spin.valueChanged.connect(self._apply_fields_to_entry)
 
         fields = QtWidgets.QHBoxLayout()
         fields.setContentsMargins(0, 0, 0, 0)
@@ -333,16 +300,6 @@ class DiagramNavigatorDialog(QtWidgets.QDialog):
         item = self._current_item()
         return None if item is None else item.key
 
-    def _entry_at(self, key: Optional[tuple[str, int]]) -> Optional[OverlayOperation]:
-        """A operação por trás de uma chave, ou `None` se ela não existe mais."""
-        if not key:
-            return None
-        kind, index = str(key[0]), int(key[1])
-        origem = self._operations if kind == KIND_OPERATION else self._candidates
-        if 0 <= index < len(origem):
-            return origem[index]
-        return None
-
     def current_entry(self) -> Optional[OverlayOperation]:
         return self._entry_at(self._current_key())
 
@@ -371,7 +328,7 @@ class DiagramNavigatorDialog(QtWidgets.QDialog):
 
     def _sync_nav_bar(self) -> None:
         total = len(self._items)
-        # `blockSignals`, e não a guarda `_loading`: o spin é a origem de `_go_to`,
+        # `blockSignals`, e não a guarda `_loading_fields`: o spin é a origem de `_go_to`,
         # e sincronizá-lo sem bloquear reentraria na navegação que acabou de rodar.
         self.position_spin.blockSignals(True)
         self.position_spin.setRange(1, max(1, total))
@@ -385,19 +342,8 @@ class DiagramNavigatorDialog(QtWidgets.QDialog):
     def _load_fields(self, entry: Optional[OverlayOperation]) -> None:
         self.tags_box.setEnabled(entry is not None)
         self.btn_focus.setEnabled(entry is not None)
-        if entry is None:
-            return
-        self._loading = True
-        try:
-            self.side_combo.setCurrentIndex(1 if entry.side_to_move == "b" else 0)
-            self.move_spin.setValue(max(1, int(entry.fullmove_number)))
-            escolha = getattr(entry, "include_lichess_link", None)
-            self.lichess_combo.setCurrentIndex(
-                {None: 0, True: 1, False: 2}[None if escolha is None else bool(escolha)]
-            )
-            self.border_spin.setValue(float(getattr(entry, "border_width_pt", 0.0)))
-        finally:
-            self._loading = False
+        if entry is not None:
+            self._load_diagram_fields(entry)
 
     def _update_details(self, entry: Optional[OverlayOperation]) -> None:
         """Cabeçalho, FEN final, link e legalidade — tudo o que é texto.
@@ -449,19 +395,13 @@ class DiagramNavigatorDialog(QtWidgets.QDialog):
 
     # -- edição --------------------------------------------------------
 
-    def _apply_fields_to_entry(self) -> None:
-        if self._loading:
-            return
+    def _on_field_edited(self, name: str) -> None:
         key = self._current_key()
         entry = self._entry_at(key)
         if entry is None or key is None:
             return
 
-        entry.side_to_move = str(self.side_combo.currentData() or "w")
-        entry.fullmove_number = max(1, int(self.move_spin.value()))
-        entry.include_lichess_link = self.lichess_combo.currentData()
-        entry.border_width_pt = float(self.border_spin.value())
-
+        self._store_diagram_field(entry, name)
         self._update_details(entry)
         self._pending_edit_key = key
         self._edit_timer.start()
@@ -548,17 +488,11 @@ class DiagramNavigatorDialog(QtWidgets.QDialog):
             margin_ratio=NAV_MARGIN_RATIO,
             parent=self,
         )
-        worker.thumbnail_ready.connect(self._on_thumbnail_ready)
-        worker.item_failed.connect(self._on_item_failed)
-        worker.completed.connect(self._on_completed)
-        self._worker = worker
         self.status_label.setText("Renderizando o diagrama...")
-        worker.start()
+        self._launch_worker(worker)
 
     def _on_thumbnail_ready(self, key: object, before_png: bytes, after_png: bytes) -> None:
         chave = tuple(key) if isinstance(key, (list, tuple)) else key
-        # Um sinal já enfileirado sobrevive ao `cancel()`. Sem esta comparação,
-        # sair correndo com Alt+→ pintaria o diagrama anterior por cima do atual.
         if chave != self._current_key():
             return
         self.before_after.set_images(bytes(before_png), bytes(after_png))
@@ -568,23 +502,8 @@ class DiagramNavigatorDialog(QtWidgets.QDialog):
         logger.warning("Render do navegador falhou: %s", message)
         self.status_label.setText(f"Não foi possível renderizar este diagrama: {message}")
 
-    def _on_completed(self, canceled: bool) -> None:
-        self._worker = None
-        if not canceled:
-            self.status_label.setText("")
-
-    def stop_worker(self) -> None:
-        """Para o render e espera a thread sair — a lição do `closeEvent` do
-        Sprint 5.1: uma `QThread` viva mexendo em diálogo destruído derruba o app."""
-        worker = self._worker
-        if worker is None:
-            return
-        worker.cancel()
-        if not worker.wait(5000):  # pragma: no cover - só num render patológico
-            logger.warning("Worker do navegador não terminou em 5s; encerrando à força")
-            worker.terminate()
-            worker.wait(1000)
-        self._worker = None
+    def _on_completed(self) -> None:
+        self.status_label.setText("")
 
     def _finish(self) -> None:
         # A edição pendente não pode morrer com a janela: ela já está no objeto,

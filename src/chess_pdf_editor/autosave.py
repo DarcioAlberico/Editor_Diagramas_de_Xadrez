@@ -22,7 +22,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from .logging_config import get_logger
+from .logging_config import app_state_dir, get_logger
 from .project_state import ProjectState, save_project_state
 
 logger = get_logger("autosave")
@@ -36,17 +36,7 @@ _UNSAFE_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 def default_autosave_dir() -> Path:
-    override = os.getenv(AUTOSAVE_DIR_ENV_VAR, "").strip()
-    if override:
-        return Path(override)
-
-    local_app_data = os.getenv("LOCALAPPDATA", "").strip()
-    if local_app_data:
-        base = Path(local_app_data)
-    else:
-        xdg_state = os.getenv("XDG_STATE_HOME", "").strip()
-        base = Path(xdg_state) if xdg_state else Path.home() / ".local" / "state"
-    return base / "ChessPdfEditor" / "autosave"
+    return app_state_dir(AUTOSAVE_DIR_ENV_VAR, "autosave")
 
 
 def _safe_stem(stem: str) -> str:
@@ -69,6 +59,17 @@ def autosave_path_for_pdf(pdf_path: str, base_dir: Optional[Path] = None) -> Pat
     digest = hashlib.sha256(str(resolved).encode("utf-8", "surrogateescape")).hexdigest()[:16]
     directory = Path(base_dir) if base_dir is not None else default_autosave_dir()
     return directory / f"{_safe_stem(resolved.stem)}-{digest}{AUTOSAVE_SUFFIX}"
+
+
+def set_aside_previous(path: Path) -> None:
+    """Tira do caminho um autosave que esta sessão não abriu.
+
+    O nome é derivado do PDF, então abrir o mesmo livro sem recuperar o trabalho
+    antigo faz a primeira gravação nova cair em cima dele. A cópia posta de lado é o
+    que separa "recusei a oferta" de "perdi o trabalho".
+    """
+    if path.exists():
+        os.replace(path, path.with_suffix(".anterior.json"))
 
 
 def is_autosave_path(path: str) -> bool:

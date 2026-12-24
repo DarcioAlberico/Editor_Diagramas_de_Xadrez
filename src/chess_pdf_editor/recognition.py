@@ -90,8 +90,6 @@ class RecognitionEngine(Protocol):
         pelo usuário é a resposta.
         """
 
-    def uses_network(self) -> bool: ...
-
     @property
     def name(self) -> str: ...
 
@@ -117,6 +115,13 @@ def _iou(a: tuple[float, float, float, float], b: tuple[float, float, float, flo
     return inter / union if union > 0 else 0.0
 
 
+def warm_up_engine(engine: object) -> None:
+    """Paga a carga do modelo agora, em quem tem modelo para carregar."""
+    warm = getattr(engine, "warm_up", None)
+    if callable(warm):
+        warm()
+
+
 class RemoteEngine:
     """O serviço externo, exatamente como antes."""
 
@@ -124,9 +129,6 @@ class RemoteEngine:
 
     def __init__(self, endpoint: Optional[str] = None, client: Optional[OcrApiClient] = None) -> None:
         self._client = client or OcrApiClient(endpoint=endpoint)
-
-    def uses_network(self) -> bool:
-        return True
 
     def predict(
         self,
@@ -155,13 +157,8 @@ class LocalEngine:
         except Exception as exc:
             raise RecognitionError(str(exc)) from exc
 
-    def uses_network(self) -> bool:
-        return False
-
     def warm_up(self) -> None:
-        warm = getattr(self._recognizer, "warm_up", None)
-        if callable(warm):
-            warm()
+        warm_up_engine(self._recognizer)
 
     def predict(
         self,
@@ -194,15 +191,8 @@ class HybridEngine:
         self._remote = remote
         self._min_confidence = float(min_confidence)
 
-    def uses_network(self) -> bool:
-        # Verdadeiro mesmo quando na prática a rede quase nunca é usada: o aviso de
-        # privacidade tem de descrever o que *pode* acontecer, não a média.
-        return True
-
     def warm_up(self) -> None:
-        warm = getattr(self._local, "warm_up", None)
-        if callable(warm):
-            warm()
+        warm_up_engine(self._local)
 
     def _needs_reinforcement(self, prediction: OcrPrediction) -> bool:
         if not prediction.results:

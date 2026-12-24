@@ -226,9 +226,6 @@ def _install_fake_engine(monkeypatch, main_window, fen: str = FEN, results: int 
     class _FakeEngine:
         name = "fake"
 
-        def uses_network(self) -> bool:
-            return False
-
         def predict(self, image_bytes, filename="board.png", assume_whole_image=False):
             return OcrPrediction(
                 request_id="fake", status=200, message=None, results=[board] * results
@@ -344,9 +341,6 @@ def _install_fake_batch(monkeypatch, fen: str = FEN):
     class _FakeEngine:
         name = "fake"
 
-        def uses_network(self) -> bool:
-            return False
-
         def predict(self, image_bytes, filename="board.png", assume_whole_image=False):
             return OcrPrediction(request_id="fake", status=200, message=None, results=[board])
 
@@ -382,9 +376,6 @@ def test_a_batch_that_found_nothing_writes_nothing(
 
     class _EmptyEngine:
         name = "vazio"
-
-        def uses_network(self) -> bool:
-            return False
 
         def predict(self, image_bytes, filename="board.png", assume_whole_image=False):
             return OcrPrediction(request_id="x", status=204, message=None, results=[])

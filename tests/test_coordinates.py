@@ -243,3 +243,56 @@ def test_the_book_text_survives_the_erasure(tmp_path: Path) -> None:
         assert "brancas jogam e ganham" in texto
     finally:
         doc.close()
+
+
+# ---------------------------------------------------------------------------
+# Tabuleiro virado e página girada (§61)
+# ---------------------------------------------------------------------------
+
+
+def test_the_file_row_of_a_board_seen_by_black_is_found() -> None:
+    """`hgfedcba` num run só: é a mesma fileira, lida do outro lado."""
+    doc = fitz.open()
+    try:
+        page = doc.new_page(width=PAGE_W, height=PAGE_H)
+        page.insert_text(fitz.Point(BOARD[0] + 4, BOARD[3] + 9), "hgfedcba", fontsize=22)
+        assert len(find_coordinate_labels(page, BOARD)) == 1
+    finally:
+        doc.close()
+
+
+@pytest.mark.parametrize("rotation", [90, 180, 270])
+def test_the_coordinates_go_away_on_a_rotated_page_too(tmp_path: Path, rotation: int) -> None:
+    """Letras embaixo **para quem lê**; no espaço de escrita elas estão do lado."""
+    source, out = tmp_path / "in.pdf", tmp_path / "out.pdf"
+    girada = fitz.open()
+    nova = girada.new_page(width=PAGE_H, height=PAGE_H)
+    nova.set_rotation(rotation)
+    for index in range(8):
+        for ponto, texto in (
+            (fitz.Point(BOARD[0] + CELL * (index + 0.5) - 2, BOARD[3] + 8), "abcdefgh"[index]),
+            (fitz.Point(BOARD[0] - 8, BOARD[1] + CELL * (index + 0.5) + 2), "87654321"[index]),
+        ):
+            nova.insert_text(ponto * nova.derotation_matrix, texto, fontsize=7, rotate=rotation)
+    girada.save(str(source))
+    girada.close()
+
+    apply_operations_to_pdf(
+        str(source),
+        str(out),
+        [OverlayOperation(page_num=0, rect_pdf=BOARD, fen=FEN)],
+        include_lichess_link=False,
+        erase_coordinates=True,
+    )
+    result = fitz.open(str(out))
+    try:
+        # O tabuleiro novo também é texto: a fonte Merida desenha as peças com letras.
+        tabuleiro = fitz.Rect(BOARD) * result[0].derotation_matrix
+        sobraram = [
+            word[4]
+            for word in result[0].get_text("words")
+            if (fitz.Rect(word[:4]) & tabuleiro).get_area() < 1.0
+        ]
+        assert sobraram == []
+    finally:
+        result.close()

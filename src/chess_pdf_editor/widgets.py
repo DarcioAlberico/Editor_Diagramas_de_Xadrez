@@ -9,7 +9,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .fen import board_to_matrix, extract_piece_placement, matrix_to_piece_placement
 from .resources import asset_candidates
-from .study import StudyGame
+from .study import MoveComments, StudyGame
 
 PIECE_VALUES = [".", "P", "N", "B", "R", "Q", "K", "p", "n", "b", "r", "q", "k"]
 PIECE_LABELS = {
@@ -223,6 +223,13 @@ def _set_button_piece_visual(button: QtWidgets.QPushButton, piece: str, icon_siz
     button.setText(PIECE_LABELS.get(piece, piece))
 
 
+def _qrects(rects: list[tuple[float, float, float, float]]) -> list[QtCore.QRectF]:
+    return [
+        QtCore.QRectF(QtCore.QPointF(x0, y0), QtCore.QPointF(x1, y1)).normalized()
+        for (x0, y0, x1, y1) in rects
+    ]
+
+
 class SelectablePageWidget(QtWidgets.QLabel):
     selection_changed = QtCore.Signal(object)
     point_clicked = QtCore.Signal(object)
@@ -314,32 +321,24 @@ class SelectablePageWidget(QtWidgets.QLabel):
         self.update()
         self.selection_changed.emit(None)
 
+    def is_dragging(self) -> bool:
+        """Há um arrasto em curso? Trocar o bitmap agora o interromperia."""
+        return self._dragging
+
     def set_operation_rects(self, rects: list[tuple[float, float, float, float]]) -> None:
-        self._operation_rects = [
-            QtCore.QRectF(QtCore.QPointF(x0, y0), QtCore.QPointF(x1, y1)).normalized()
-            for (x0, y0, x1, y1) in rects
-        ]
+        self._operation_rects = _qrects(rects)
         self.update()
 
     def set_eraser_rects(self, rects: list[tuple[float, float, float, float]]) -> None:
-        self._eraser_rects = [
-            QtCore.QRectF(QtCore.QPointF(x0, y0), QtCore.QPointF(x1, y1)).normalized()
-            for (x0, y0, x1, y1) in rects
-        ]
+        self._eraser_rects = _qrects(rects)
         self.update()
 
     def set_study_rects(self, rects: list[tuple[float, float, float, float]]) -> None:
-        self._study_rects = [
-            QtCore.QRectF(QtCore.QPointF(x0, y0), QtCore.QPointF(x1, y1)).normalized()
-            for (x0, y0, x1, y1) in rects
-        ]
+        self._study_rects = _qrects(rects)
         self.update()
 
     def set_candidate_rects(self, rects: list[tuple[float, float, float, float]]) -> None:
-        self._candidate_rects = [
-            QtCore.QRectF(QtCore.QPointF(x0, y0), QtCore.QPointF(x1, y1)).normalized()
-            for (x0, y0, x1, y1) in rects
-        ]
+        self._candidate_rects = _qrects(rects)
         self.update()
 
     # -- cortina de comparação (Sprint 9.7) ----------------------------
@@ -1061,15 +1060,16 @@ class BoardEditorWidget(QtWidgets.QWidget):
                 "QPushButton:hover { border-color: #1f6feb; }"
             )
 
-    def _set_cell_from_palette(self, row: int, col: int) -> None:
-        self._matrix[row][col] = self._active_piece
+    def _set_cell(self, row: int, col: int, piece: str) -> None:
+        self._matrix[row][col] = piece
         self.refresh_ui()
         self.board_changed.emit(self.piece_placement())
 
+    def _set_cell_from_palette(self, row: int, col: int) -> None:
+        self._set_cell(row, col, self._active_piece)
+
     def _clear_cell(self, row: int, col: int) -> None:
-        self._matrix[row][col] = "."
-        self.refresh_ui()
-        self.board_changed.emit(self.piece_placement())
+        self._set_cell(row, col, ".")
 
     @staticmethod
     def _cell_style(row: int, col: int) -> str:
@@ -1133,8 +1133,6 @@ class _StudyArrowOverlay(QtWidgets.QWidget):
 
 
 class StudyBoardWidget(QtWidgets.QWidget):
-    position_changed = QtCore.Signal(str)
-    move_played = QtCore.Signal(str)
     state_changed = QtCore.Signal(str)
     line_changed = QtCore.Signal(object, int)
 
@@ -1186,28 +1184,17 @@ class StudyBoardWidget(QtWidgets.QWidget):
 
     def set_start_fen(self, fen: str) -> None:
         self._game.set_start_fen(fen)
-        self._selected_square = None
-        self._legal_targets.clear()
-        self._refresh()
+        self._select_square(None)
         self._emit_state_changed("Posição de estudo carregada.")
 
-    def load_pgn_text(self, pgn_text: str) -> dict[int, dict[str, str]]:
+    def load_pgn_text(self, pgn_text: str) -> MoveComments:
         move_comments = self._game.load_pgn(pgn_text)
-        self._selected_square = None
-        self._legal_targets.clear()
-        self._refresh()
+        self._select_square(None)
         self._emit_state_changed("PGN carregado no tabuleiro de estudo.")
         return move_comments
 
-    def goto_ply(self, ply: int) -> bool:
-        ok = self._game.goto_ply(ply)
-        if not ok:
-            return False
-        self._selected_square = None
-        self._legal_targets.clear()
-        self._refresh()
-        self._emit_state_changed(f"Navegando lance {self._game.cursor}.")
-        return True
+    def comments_by_path(self, comments: dict[str, dict[str, str]]) -> MoveComments:
+        return self._game.comments_by_path(comments)
 
     def current_fen(self) -> str:
         return self._game.board.fen()
@@ -1256,9 +1243,7 @@ class StudyBoardWidget(QtWidgets.QWidget):
         ok = self._game.goto_path(path_key)
         if not ok:
             return False
-        self._selected_square = None
-        self._legal_targets.clear()
-        self._refresh()
+        self._select_square(None)
         self._emit_state_changed(f"Navegando para {self._game.current_path_key()}.")
         return True
 
@@ -1268,9 +1253,7 @@ class StudyBoardWidget(QtWidgets.QWidget):
     def select_sibling_variation(self, offset: int) -> bool:
         ok = self._game.select_sibling_variation(offset)
         if ok:
-            self._selected_square = None
-            self._legal_targets.clear()
-            self._refresh()
+            self._select_square(None)
             index, count = self._game.current_variation_info()
             self._emit_state_changed(f"Variante {index}/{count}.")
         return ok
@@ -1285,89 +1268,77 @@ class StudyBoardWidget(QtWidgets.QWidget):
             row * self._cell_size + self._cell_size / 2.0,
         )
 
+    def can_undo(self) -> bool:
+        return self._game.state().can_undo
+
+    def can_redo(self) -> bool:
+        return self._game.state().can_redo
+
     def undo_move(self) -> bool:
         ok = self._game.undo()
         if ok:
-            self._selected_square = None
-            self._legal_targets.clear()
-            self._refresh()
+            self._select_square(None)
             self._emit_state_changed("Movimento desfeito.")
         return ok
 
     def redo_move(self) -> bool:
         ok = self._game.redo()
         if ok:
-            self._selected_square = None
-            self._legal_targets.clear()
-            self._refresh()
+            self._select_square(None)
             self._emit_state_changed("Movimento refeito.")
         return ok
 
     def clear_moves(self) -> None:
         self._game.clear_moves()
-        self._selected_square = None
-        self._legal_targets.clear()
-        self._refresh()
+        self._select_square(None)
         self._emit_state_changed("Linha de estudo reiniciada.")
 
     def flip_board(self) -> None:
         self._is_white_bottom = not self._is_white_bottom
-        self._selected_square = None
-        self._legal_targets.clear()
+        self._select_square(None)
+
+    def _select_square(self, square: Optional[int]) -> None:
+        """Marca a casa de saída e seus destinos; `None` desmarca."""
+        self._selected_square = square
+        self._legal_targets = (
+            set() if square is None else {m.to_square for m in self._game.legal_moves_from(square)}
+        )
         self._refresh()
 
     def _on_square_clicked(self, row: int, col: int) -> None:
-        sq = self._display_to_square(row, col)
+        clicked = self._display_to_square(row, col)
+        origin = self._selected_square
+        if origin is not None and clicked in self._legal_targets:
+            self._play(origin, clicked)
+            return
         board = self._game.board
-        piece = board.piece_at(sq)
+        piece = board.piece_at(clicked)
+        own_piece = piece is not None and piece.color == board.turn
+        self._select_square(clicked if own_piece and clicked != origin else None)
 
-        if self._selected_square is None:
-            if piece and piece.color == board.turn:
-                self._selected_square = sq
-                self._legal_targets = {m.to_square for m in self._game.legal_moves_from(sq)}
-                self._refresh()
-            return
-
-        if sq == self._selected_square:
-            self._selected_square = None
-            self._legal_targets.clear()
-            self._refresh()
-            return
-
-        if sq in self._legal_targets:
-            candidates = [
-                m for m in self._game.legal_moves_from(self._selected_square) if m.to_square == sq
-            ]
-            if not candidates:
-                self._selected_square = None
-                self._legal_targets.clear()
-                self._refresh()
-                return
-            move = next((m for m in candidates if m.promotion == chess.QUEEN), candidates[0])
-            try:
-                san = self._game.push_move(move)
-            except Exception:
-                self._selected_square = None
-                self._legal_targets.clear()
-                self._refresh()
-                self.state_changed.emit("Movimento ilegal.")
-                return
-            self._selected_square = None
-            self._legal_targets.clear()
-            self._refresh()
-            self.move_played.emit(san)
+    def _play(self, origin: int, target: int) -> None:
+        moves = [m for m in self._game.legal_moves_from(origin) if m.to_square == target]
+        # Mais de um lance para a mesma casa só existe na promoção.
+        promotion = self._ask_promotion() if len(moves) > 1 else moves[0].promotion
+        move = next((m for m in moves if m.promotion == promotion), None)
+        san = self._game.push_move(move) if move is not None else None
+        self._select_square(None)
+        if san is not None:
             self._emit_state_changed(f"Lance: {san}")
-            return
 
-        if piece and piece.color == board.turn:
-            self._selected_square = sq
-            self._legal_targets = {m.to_square for m in self._game.legal_moves_from(sq)}
-            self._refresh()
-            return
-
-        self._selected_square = None
-        self._legal_targets.clear()
-        self._refresh()
+    def _ask_promotion(self) -> Optional[int]:
+        """Em que peça o peão vira. `None` = desistiu do lance."""
+        menu = QtWidgets.QMenu(self)
+        pieces = {
+            menu.addAction(name): piece
+            for name, piece in (
+                ("Dama", chess.QUEEN),
+                ("Torre", chess.ROOK),
+                ("Bispo", chess.BISHOP),
+                ("Cavalo", chess.KNIGHT),
+            )
+        }
+        return pieces.get(menu.exec(QtGui.QCursor.pos()))
 
     def _refresh(self) -> None:
         for row in range(8):
@@ -1396,7 +1367,6 @@ class StudyBoardWidget(QtWidgets.QWidget):
         self.line_changed.emit(self._game.san_line(), self._game.cursor)
 
     def _emit_state_changed(self, message: str) -> None:
-        self.position_changed.emit(self._game.board.fen())
         self._emit_line_changed()
         self.state_changed.emit(message)
 

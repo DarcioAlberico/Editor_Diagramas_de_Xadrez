@@ -56,7 +56,7 @@ def test_study_imports_variations_and_subvariations():
     game.load_pgn("1. e4 ( 1. d4 d5 ) e5 ( 1... c5 ( 1... e6 ) ) 2. Nf3 *")
 
     assert game.san_line() == ["e4", "e5", "Nf3"]
-    assert game.goto_ply(2) is True
+    assert game.goto_path("e2e4|e7e5") is True
     assert game.select_sibling_variation(1) is True
     assert game.san_line() == ["e4", "c5"]
 
@@ -149,7 +149,7 @@ def test_study_custom_start_fen_black_to_move_accepts_black_first_move():
     assert game.board.turn == chess.WHITE
 
 
-def test_study_san_and_goto_ply():
+def test_study_san_and_goto_path():
     game = StudyGame()
     game.push_move(chess.Move.from_uci("e2e4"))
     game.push_move(chess.Move.from_uci("c7c5"))
@@ -157,10 +157,12 @@ def test_study_san_and_goto_ply():
 
     assert game.san_line() == ["e4", "c5", "Nf3"]
     assert game.cursor == 3
-    assert game.goto_ply(1) is True
+    assert game.goto_path("e2e4") is True
     assert game.cursor == 1
     assert game.last_move() == chess.Move.from_uci("e2e4")
-    assert game.goto_ply(999) is True
+    assert game.goto_path("e2e4|c7c5|g1f3") is True
+    assert game.cursor == 3
+    assert game.goto_path("e2e4|h7h5") is False
     assert game.cursor == 3
 
 
@@ -199,9 +201,9 @@ def test_study_load_pgn_returns_mainline_comments():
 
     assert game.san_line() == ["e4", "e5", "Nf3"]
     assert comments == {
-        0: {"before": "Plano inicial", "after": ""},
-        1: {"before": "", "after": "Centro ocupado"},
-        3: {"before": "", "after": "Desenvolve"},
+        "0": {"before": "Plano inicial", "after": ""},
+        "e2e4": {"before": "", "after": "Centro ocupado"},
+        "e2e4|e7e5|g1f3": {"before": "", "after": "Desenvolve"},
     }
 
 
@@ -233,7 +235,7 @@ def test_study_pgn_keeps_comments_for_multiple_moves():
     game.push_move(chess.Move.from_uci("e2e4"))
     game.push_move(chess.Move.from_uci("e7e5"))
     game.push_move(chess.Move.from_uci("g1f3"))
-    game.goto_ply(1)
+    game.goto_path("e2e4")
 
     pgn = game.to_pgn(
         move_comments={
@@ -247,3 +249,63 @@ def test_study_pgn_keeps_comments_for_multiple_moves():
     assert "e4 { Depois de e4 }" in pgn
     assert "{ Antes de Nf3 }" in pgn
     assert "Nf3 { Depois de Nf3 }" in pgn
+
+
+def _with_two_replies() -> StudyGame:
+    game = StudyGame()
+    game.push_move(chess.Move.from_uci("e2e4"))
+    game.push_move(chess.Move.from_uci("e7e5"))
+    game.goto_path("e2e4")
+    game.push_move(chess.Move.from_uci("c7c5"))
+    return game
+
+
+def test_the_variation_counter_says_which_of_how_many() -> None:
+    game = _with_two_replies()
+    assert game.current_variation_info() == (2, 2)
+    assert game.select_sibling_variation(1) is True
+    assert game.current_variation_info() == (1, 2)
+    assert game.san_line() == ["e4", "e5"]
+    game.goto_path("e2e4")
+    assert game.select_sibling_variation(1) is False
+    assert game.undo() is True
+    assert game.current_variation_info() == (0, 0)
+    assert game.select_sibling_variation(1) is False
+    assert game.undo() is False
+
+
+def test_the_move_list_numbers_both_sides() -> None:
+    line = _with_two_replies()
+    line.goto_path("e2e4|e7e5")
+    labels = {}
+
+    def _walk(entries):
+        for entry in entries:
+            labels[entry.san] = entry.label
+            _walk(entry.children)
+
+    _walk(line.move_entries())
+    assert labels["e4"] == "1."
+    assert labels["c5"] == "1..."
+
+
+def test_a_comment_only_after_the_move_reaches_the_pgn() -> None:
+    game = StudyGame()
+    game.push_move(chess.Move.from_uci("e2e4"))
+    assert "{ Boa }" in game.to_pgn(comment_after="Boa", comment_ply=1)
+
+
+def test_an_old_project_comment_on_the_last_move_is_kept() -> None:
+    game = StudyGame()
+    game.push_move(chess.Move.from_uci("e2e4"))
+    game.push_move(chess.Move.from_uci("e7e5"))
+    comments = {"2": {"after": "fim"}, "3": {"after": "não existe"}}
+    assert game.comments_by_path(comments) == {"e2e4|e7e5": {"after": "fim"}}
+
+
+def test_comments_do_not_duplicate_the_line_they_annotate() -> None:
+    game = _with_two_replies()
+    pgn = game.to_pgn(comment_after="Siciliana")
+    assert pgn.count("e4") == 1
+    assert pgn.count("c5") == 1
+    assert "c5 { Siciliana }" in pgn

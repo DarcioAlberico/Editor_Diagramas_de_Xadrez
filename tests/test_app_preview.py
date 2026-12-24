@@ -182,9 +182,6 @@ def _install_fake_ocr(monkeypatch, window, fen: str = FEN, rect_pdf=DIAGRAM_RECT
     class _FakeEngine:
         name = "fake"
 
-        def uses_network(self) -> bool:
-            return False
-
         def predict(self, image_bytes, filename="board.png", assume_whole_image=False):
             return OcrPrediction(request_id="fake", status=200, message=None, results=[result])
 

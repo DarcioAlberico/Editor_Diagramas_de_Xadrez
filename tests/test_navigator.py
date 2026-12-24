@@ -178,7 +178,7 @@ def test_the_fields_edit_the_live_operation(qapp, tmp_path) -> None:
 
 
 def test_navigating_loads_the_fields_without_writing_them_back(qapp, tmp_path) -> None:
-    """Sem a guarda `_loading`, preencher os campos dispararia `valueChanged` e
+    """Sem a guarda `_loading_fields`, preencher os campos dispararia `valueChanged` e
     gravaria de volta — marcando o projeto como alterado só por navegar."""
     pdf = make_pdf(tmp_path / "book.pdf", pages=2)
     first = _op(0, fullmove_number=4, side_to_move="b")
