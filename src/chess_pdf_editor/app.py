@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -838,6 +838,7 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         self.study_panel.study_board.line_changed.connect(lambda san_line, cursor: self._on_study_ply_changed())
         self.study_panel.about_to_change_line.connect(self._flush_current_study_comment)
         self.study_panel.start_position_changed.connect(self._on_study_start_position_changed)
+        self.study_panel.study_board.line_changed.connect(self._update_history_actions)
         self.study_panel.pgn_imported.connect(self._on_study_pgn_imported)
         study_positions_panel = QtWidgets.QWidget()
         study_positions_layout = QtWidgets.QVBoxLayout(study_positions_panel)
@@ -1445,23 +1446,16 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
             settings_menu.addAction("Abrir pasta de logs", self._open_log_folder)
 
     def _set_mode(self, mode: str) -> None:
-        if mode == "read":
-            self.side_stack.setVisible(False)
-            self.act_mode_read.setChecked(True)
-            self.mode_button.setText("Modo: Leitura")
-            self.statusBar().showMessage("Modo leitura.")
-            return
-        self.side_stack.setVisible(True)
-        if mode == "study":
-            self.side_stack.setCurrentIndex(1)
-            self.act_mode_study.setChecked(True)
-            self.mode_button.setText("Modo: Estudo")
-            self.statusBar().showMessage("Modo estudo.")
-            return
-        self.side_stack.setCurrentIndex(0)
-        self.act_mode_edit.setChecked(True)
-        self.mode_button.setText("Modo: Edição")
-        self.statusBar().showMessage("Modo edição.")
+        labels = {"read": "Leitura", "study": "Estudo"}
+        actions = {"read": self.act_mode_read, "study": self.act_mode_study}
+        label = labels.get(mode, "Edição")
+        self.side_stack.setVisible(mode != "read")
+        if mode != "read":
+            self.side_stack.setCurrentIndex(1 if mode == "study" else 0)
+        actions.get(mode, self.act_mode_edit).setChecked(True)
+        self.mode_button.setText(f"Modo: {label}")
+        self._update_history_actions()
+        self.statusBar().showMessage(f"Modo {label.lower()}.")
 
     def _restore_splitter_state(self, splitter: QtWidgets.QSplitter, setting_key: str) -> bool:
         state = self.settings.value(setting_key, None)
@@ -1792,11 +1786,20 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         self.history.reset(self.operations, self.erase_operations, self.candidates, label=label)
         self._update_history_actions()
 
-    def _update_history_actions(self) -> None:
+    def _update_history_actions(self, *_line: object) -> None:
         act_undo = getattr(self, "act_undo", None)
         act_redo = getattr(self, "act_redo", None)
         if act_undo is None or act_redo is None:
             return  # ainda montando a toolbar
+        if self._is_study_mode():
+            # Ali Ctrl+Z é da linha de lances. Ligadas pelo histórico da edição, as
+            # ações ficavam cinzas — e o atalho, morto — com lances para desfazer (§61).
+            board = self.study_panel.study_board
+            act_undo.setEnabled(board.can_undo())
+            act_redo.setEnabled(board.can_redo())
+            act_undo.setText("Desfazer lance")
+            act_redo.setText("Refazer lance")
+            return
         act_undo.setEnabled(self.history.can_undo)
         act_redo.setEnabled(self.history.can_redo)
         undo_label = self.history.undo_label
@@ -2546,6 +2549,10 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         if not self.pdf_service or not self.current_render:
             self.before_after.set_message("Abra um PDF para comparar antes e depois.")
             return
+        if self.page_widget.is_dragging():
+            # A prévia troca o bitmap, e isso solta a seleção que está na mão do usuário.
+            self._preview_timer.start()
+            return
 
         operations, erasers, draft = self._preview_operations()
         compare_rect = self._compare_rect_pdf(draft)
@@ -2829,54 +2836,24 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
             self.page_widget.set_candidate_rects([])
             return
 
-        op_rects: list[tuple[float, float, float, float]] = []
-        for op in self.operations:
-            if op.page_num != self.current_page:
-                continue
-            rect_img = self.pdf_service.pdf_rect_to_image_rect(
-                self.current_page,
-                op.rect_pdf,
-                self.current_render.matrix,
-            )
-            op_rects.append(rect_img)
-        self.page_widget.set_operation_rects(op_rects)
+        self.page_widget.set_operation_rects(self._page_image_rects(self.operations))
+        self.page_widget.set_eraser_rects(self._page_image_rects(self.erase_operations))
+        self.page_widget.set_study_rects(self._page_image_rects(self.study_positions))
+        self.page_widget.set_candidate_rects(self._page_image_rects(self.candidates))
 
-        eraser_rects: list[tuple[float, float, float, float]] = []
-        for op in self.erase_operations:
-            if op.page_num != self.current_page:
-                continue
-            rect_img = self.pdf_service.pdf_rect_to_image_rect(
-                self.current_page,
-                op.rect_pdf,
-                self.current_render.matrix,
-            )
-            eraser_rects.append(rect_img)
-        self.page_widget.set_eraser_rects(eraser_rects)
+    def _page_image_rects(self, entries: Sequence) -> list[tuple[float, float, float, float]]:
+        """Onde os itens desta página aparecem na imagem.
 
-        study_rects: list[tuple[float, float, float, float]] = []
-        for pos in self.study_positions:
-            if pos.page_num != self.current_page:
-                continue
-            rect_img = self.pdf_service.pdf_rect_to_image_rect(
-                self.current_page,
-                pos.rect_pdf,
-                self.current_render.matrix,
+        Quem não tem área fica de fora: a partida inicial não veio de lugar nenhum da
+        página, e o seu retângulo zero virava seleção (§61).
+        """
+        return [
+            self.pdf_service.pdf_rect_to_image_rect(
+                self.current_page, entry.rect_pdf, self.current_render.matrix
             )
-            study_rects.append(rect_img)
-        self.page_widget.set_study_rects(study_rects)
-
-        candidate_rects: list[tuple[float, float, float, float]] = []
-        for candidate in self.candidates:
-            if candidate.page_num != self.current_page:
-                continue
-            candidate_rects.append(
-                self.pdf_service.pdf_rect_to_image_rect(
-                    self.current_page,
-                    candidate.rect_pdf,
-                    self.current_render.matrix,
-                )
-            )
-        self.page_widget.set_candidate_rects(candidate_rects)
+            for entry in entries
+            if entry.page_num == self.current_page and entry.rect_pdf[2] > entry.rect_pdf[0]
+        ]
 
     def _on_selection_changed(self, rect: object) -> None:
         if self._refreshing_view:

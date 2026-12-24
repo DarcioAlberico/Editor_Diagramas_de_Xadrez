@@ -201,7 +201,8 @@ class StudyPanel(QtWidgets.QWidget):
         if parts[1] == side:
             return
 
-        if self.study_board.san_line():
+        # A árvore, e não a linha até aqui: voltar ao começo não apaga o que vem depois.
+        if self.study_board.move_tree():
             self._set_side_combo(parts[1])
             self.status_label.setText(
                 "Para trocar a vez de jogar, reinicie a linha primeiro: os lances já "

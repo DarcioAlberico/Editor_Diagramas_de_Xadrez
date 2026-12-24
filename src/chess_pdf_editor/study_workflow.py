@@ -345,12 +345,8 @@ class StudyWorkflowMixin:
             self.current_page = min(max(0, pos.page_num), self.pdf_service.page_count - 1)
             self._render_current_page()
             if self.current_render:
-                rect_img = self.pdf_service.pdf_rect_to_image_rect(
-                    self.current_page,
-                    pos.rect_pdf,
-                    self.current_render.matrix,
-                )
-                self.page_widget.set_selection_rect(rect_img)
+                for rect_img in self._page_image_rects([pos]):
+                    self.page_widget.set_selection_rect(rect_img)
         self._syncing_study_positions = True
         try:
             self.study_positions_list.setCurrentRow(idx)
