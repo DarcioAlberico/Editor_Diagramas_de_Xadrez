@@ -6,6 +6,7 @@ frases era falsa.
 """
 from __future__ import annotations
 
+import threading
 from dataclasses import replace
 
 import pytest
@@ -300,14 +301,16 @@ def test_a_running_batch_is_saved_by_the_autosave(
 
     pdf = make_pdf(tmp_path / "livro.pdf", pages=8)
     main_window._open_pdf(str(pdf), clear_ops=True)
-    _install_fake_batch_ocr(monkeypatch, delay_sec=0.05)
+    gate = threading.Event()
+    _install_fake_batch_ocr(monkeypatch, gate=gate)
     main_window._recognize_full_pdf()
     assert process_until(qapp, lambda: main_window.candidates)
     assert main_window._ocr_worker is not None, "o lote já tinha acabado"
     main_window._on_autosave_timeout()
-    main_window._cancel_batch_ocr()
-    assert process_until(qapp, lambda: main_window._ocr_worker is None)
     assert _autosave(pdf).candidates
+    main_window._cancel_batch_ocr()
+    gate.set()
+    assert process_until(qapp, lambda: main_window._ocr_worker is None)
 
 
 # -- limites iguais em todas as janelas ------------------------------------
