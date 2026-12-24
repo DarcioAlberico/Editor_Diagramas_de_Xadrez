@@ -9,7 +9,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .fen import board_to_matrix, extract_piece_placement, matrix_to_piece_placement
 from .resources import asset_candidates
-from .study import StudyGame
+from .study import MoveComments, StudyGame
 
 PIECE_VALUES = [".", "P", "N", "B", "R", "Q", "K", "p", "n", "b", "r", "q", "k"]
 PIECE_LABELS = {
@@ -1191,13 +1191,16 @@ class StudyBoardWidget(QtWidgets.QWidget):
         self._refresh()
         self._emit_state_changed("Posição de estudo carregada.")
 
-    def load_pgn_text(self, pgn_text: str) -> dict[int, dict[str, str]]:
+    def load_pgn_text(self, pgn_text: str) -> MoveComments:
         move_comments = self._game.load_pgn(pgn_text)
         self._selected_square = None
         self._legal_targets.clear()
         self._refresh()
         self._emit_state_changed("PGN carregado no tabuleiro de estudo.")
         return move_comments
+
+    def comments_by_path(self, comments: dict[str, dict[str, str]]) -> MoveComments:
+        return self._game.comments_by_path(comments)
 
     def goto_ply(self, ply: int) -> bool:
         ok = self._game.goto_ply(ply)

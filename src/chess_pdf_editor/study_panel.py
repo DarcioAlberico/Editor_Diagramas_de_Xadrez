@@ -11,13 +11,23 @@ estudo fora do painel lateral.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from PySide6 import QtCore, QtWidgets
 
 from .fen import extract_piece_placement, normalize_piece_placement
+from .study import validate_pgn
 from .theme import comment_highlight_colors
 from .widgets import StudyBoardWidget
+
+
+def _read_pgn_file(file_path: str) -> str:
+    """UTF-8, ou Latin-1 — que é a codificação do padrão PGN e a dos arquivos antigos."""
+    data = Path(file_path).read_bytes()
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("latin-1")
 
 
 class StudyPanel(QtWidgets.QWidget):
@@ -36,7 +46,6 @@ class StudyPanel(QtWidgets.QWidget):
         #: troca que só o usuário deve fazer.
         self._syncing_side = False
         self._pgn_provider: Optional[Callable[[], str]] = None
-        self._commented_plies: set[int] = set()
         self._commented_paths: set[str] = set()
 
         self.study_board = StudyBoardWidget(cell_size=58)
@@ -133,14 +142,9 @@ class StudyPanel(QtWidgets.QWidget):
     def set_pgn_provider(self, provider: Optional[Callable[[], str]]) -> None:
         self._pgn_provider = provider
 
-    def set_commented_plies(self, plies: object) -> None:
-        self._commented_plies = set()
-        self._commented_paths = set()
-        for value in plies or []:
-            if isinstance(value, int) or str(value).isdigit():
-                self._commented_plies.add(int(value))
-            elif str(value).strip():
-                self._commented_paths.add(str(value))
+    def set_commented_paths(self, paths: Iterable[str]) -> None:
+        """Marca com estrela os lances comentados, pela sequência UCI até eles."""
+        self._commented_paths = set(paths)
         self._on_line_changed(self.study_board.san_line(), self.study_board.current_ply())
 
     def _export_pgn_text(self) -> str:
@@ -162,7 +166,7 @@ class StudyPanel(QtWidgets.QWidget):
         try:
             normalized = normalize_piece_placement(extract_piece_placement(piece_placement))
             self.study_board.set_start_fen(f"{normalized} {side} - - 0 {fullmove}")
-            self.set_commented_plies(set())
+            self.set_commented_paths(())
             self.status_label.setText("Posição carregada do editor.")
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self, "FEN inválida", str(exc))
@@ -265,8 +269,9 @@ class StudyPanel(QtWidgets.QWidget):
         if not file_path:
             return
         try:
+            text = _read_pgn_file(file_path)
+            validate_pgn(text)
             self.about_to_change_line.emit()
-            text = Path(file_path).read_text(encoding="utf-8", errors="replace")
             move_comments = self.study_board.load_pgn_text(text)
             self.pgn_imported.emit(move_comments)
             self.status_label.setText(f"PGN importado: {file_path}")
@@ -335,9 +340,8 @@ class StudyPanel(QtWidgets.QWidget):
             nonlocal selected_item
             for entry in entries:
                 path = str(entry.get("path", ""))
-                ply = int(entry.get("ply", 0))
                 san = str(entry.get("san", ""))
-                has_comment = path in self._commented_paths or ply in self._commented_plies
+                has_comment = path in self._commented_paths
                 item = QtWidgets.QTreeWidgetItem([str(entry.get("label", "")), f"{san} *" if has_comment else san])
                 item.setData(0, QtCore.Qt.UserRole, path)
                 if has_comment:

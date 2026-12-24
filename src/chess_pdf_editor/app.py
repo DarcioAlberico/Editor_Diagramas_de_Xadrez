@@ -2971,11 +2971,7 @@ class MainWindow(RecognitionMixin, StudyWorkflowMixin, QtWidgets.QMainWindow):
         if not (0 <= idx < len(self.operations)):
             return
         op = self.operations[idx]
-        self.study_panel.load_piece_placement(
-            op.fen,
-            side_to_move=op.side_to_move,
-            fullmove_number=op.fullmove_number,
-        )
+        self._load_loose_study_position(op.fen, op.side_to_move, op.fullmove_number)
         self._set_current_operation(idx)
         self._set_mode("study")
         self.statusBar().showMessage(f"Diagrama da página {op.page_num + 1} carregado no estudo.")

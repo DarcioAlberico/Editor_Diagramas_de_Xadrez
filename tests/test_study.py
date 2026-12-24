@@ -199,9 +199,9 @@ def test_study_load_pgn_returns_mainline_comments():
 
     assert game.san_line() == ["e4", "e5", "Nf3"]
     assert comments == {
-        0: {"before": "Plano inicial", "after": ""},
-        1: {"before": "", "after": "Centro ocupado"},
-        3: {"before": "", "after": "Desenvolve"},
+        "0": {"before": "Plano inicial", "after": ""},
+        "e2e4": {"before": "", "after": "Centro ocupado"},
+        "e2e4|e7e5|g1f3": {"before": "", "after": "Desenvolve"},
     }
 
 

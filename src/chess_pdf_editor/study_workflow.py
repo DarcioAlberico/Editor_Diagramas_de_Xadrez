@@ -23,6 +23,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .fen import extract_piece_placement, normalize_piece_placement, validate_piece_placement
 from .logging_config import get_logger
+from .study import merge_pgn_comments
 from .study_panel import StudyPanel
 from .types import StudyPosition
 
@@ -48,13 +49,16 @@ class StudyWorkflowMixin:
         """
         self._mark_project_dirty()
 
+    #: A posição que está no tabuleiro — a única em que os lances e os comentários
+    #: podem ser gravados. A linha selecionada na lista a segue, e não o contrário:
+    #: gravar pela seleção escrevia o tabuleiro de uma posição na entrada de outra
+    #: sempre que a lista escolhia uma linha sem carregá-la (§61).
+    _study_position_on_board: Optional[StudyPosition] = None
+
     def _selected_study_position_index(self) -> Optional[int]:
-        item = self.study_positions_list.currentItem()
-        if not item:
-            return None
-        idx = int(item.data(QtCore.Qt.UserRole))
-        if 0 <= idx < len(self.study_positions):
-            return idx
+        for idx, pos in enumerate(self.study_positions):
+            if pos is self._study_position_on_board:
+                return idx
         return None
 
     def _refresh_study_positions_list(self) -> None:
@@ -72,20 +76,13 @@ class StudyWorkflowMixin:
                 )
                 item.setData(QtCore.Qt.UserRole, idx)
                 self.study_positions_list.addItem(item)
-            if selected_idx is not None and 0 <= selected_idx < len(self.study_positions):
-                self.study_positions_list.setCurrentRow(selected_idx)
-            elif self.study_positions:
-                self.study_positions_list.setCurrentRow(len(self.study_positions) - 1)
-            else:
+            self.study_positions_list.setCurrentRow(-1 if selected_idx is None else selected_idx)
+            if selected_idx is None:
                 self.study_comment_before_edit.clear()
                 self.study_comment_after_edit.clear()
                 self._update_study_comment_target_label()
         finally:
             self._syncing_study_positions = False
-
-    @staticmethod
-    def _study_comment_key(ply: int) -> str:
-        return str(max(0, int(ply)))
 
     def _current_study_comment_key(self) -> str:
         return self.study_panel.study_board.current_path_key()
@@ -130,16 +127,6 @@ class StudyWorkflowMixin:
         return (len(str(key).split("|")), str(key))
 
     @staticmethod
-    def _study_comment_ply(key: str) -> Optional[int]:
-        if str(key).isdigit():
-            return int(key)
-        if key == "0":
-            return 0
-        if str(key).strip():
-            return len(str(key).split("|"))
-        return None
-
-    @staticmethod
     def _study_comments_for_pgn(pos: StudyPosition) -> dict[object, dict[str, str]]:
         out: dict[object, dict[str, str]] = {}
         for key, values in pos.move_comments.items():
@@ -157,15 +144,8 @@ class StudyWorkflowMixin:
         if pos is None:
             idx = self._selected_study_position_index()
             pos = self.study_positions[idx] if idx is not None else None
-        comment_keys = pos.move_comments.keys() if pos is not None else set()
-        commented_items: list[object] = []
-        for key in comment_keys:
-            ply = self._study_comment_ply(str(key))
-            if ply is not None and ply > 0:
-                commented_items.append(ply)
-            if not str(key).isdigit() and str(key) != "0":
-                commented_items.append(str(key))
-        self.study_panel.set_commented_plies(commented_items)
+        comment_keys = pos.move_comments if pos is not None else ()
+        self.study_panel.set_commented_paths(comment_keys)
 
     def _current_study_comments(self, pos: StudyPosition) -> tuple[str, str]:
         key = self._current_study_comment_key()
@@ -251,16 +231,9 @@ class StudyWorkflowMixin:
         self._touch_study_positions()
 
     def _sync_study_position_line(self, pos: StudyPosition) -> None:
-        max_ply = len(self.study_panel.study_board.san_line())
-        kept_comments: dict[str, dict[str, str]] = {}
-        for key, values in pos.move_comments.items():
-            ply = self._study_comment_ply(str(key))
-            if ply is None:
-                kept_comments[key] = values
-                continue
-            if ply == 0 or ply <= max_ply:
-                kept_comments[key] = values
-        pos.move_comments = kept_comments
+        # Só some o comentário de lance que deixou de existir. Comparar com a linha até
+        # o lance **atual** apagava, a cada `Desfazer`, os dos lances à frente (§61).
+        pos.move_comments = self.study_panel.study_board.comments_by_path(pos.move_comments)
         self._set_study_comment_summary(pos)
         self._update_study_position_pgn(pos)
         self._refresh_study_move_comment_markers(pos)
@@ -317,30 +290,11 @@ class StudyWorkflowMixin:
     def _on_study_pgn_imported(self, move_comments: object) -> None:
         idx = self._selected_study_position_index()
         if idx is None:
-            self.study_panel.set_commented_plies(set())
+            self.study_panel.set_commented_paths(())
             return
         pos = self.study_positions[idx]
-        start_fen = self.study_panel.study_board.start_fen()
-        parts = start_fen.split()
-        if len(parts) >= 6:
-            pos.fen = parts[0]
-            pos.side_to_move = "b" if parts[1] == "b" else "w"
-            try:
-                pos.fullmove_number = max(1, int(parts[5]))
-            except Exception:
-                pos.fullmove_number = 1
-        pos.move_comments = {}
-        for ply, values in dict(move_comments or {}).items():
-            if not isinstance(values, dict):
-                continue
-            try:
-                key = str(max(0, int(ply))) if str(ply).isdigit() else str(ply)
-            except Exception:
-                continue
-            before = str(values.get("before", ""))
-            after = str(values.get("after", ""))
-            if before.strip() or after.strip():
-                pos.move_comments[key] = {"before": before, "after": after}
+        self._sync_study_position_start(pos)
+        pos.move_comments = dict(move_comments)
         self._set_study_comment_summary(pos)
         self._update_study_position_pgn(pos)
         self._refresh_study_move_comment_markers(pos)
@@ -364,8 +318,13 @@ class StudyWorkflowMixin:
         )
         if pos.pgn.strip():
             try:
-                self.study_panel.study_board.load_pgn_text(pos.pgn)
+                board = self.study_panel.study_board
+                from_pgn = board.load_pgn_text(pos.pgn)
+                pos.move_comments = merge_pgn_comments(
+                    board.comments_by_path(pos.move_comments), from_pgn
+                )
             except Exception:
+                logger.warning("PGN salvo não pôde ser relido; abrindo só a posição", exc_info=True)
                 self.study_panel.load_piece_placement(
                     pos.fen,
                     side_to_move=pos.side_to_move,
@@ -396,6 +355,7 @@ class StudyWorkflowMixin:
         try:
             self.study_positions_list.setCurrentRow(idx)
             self._load_study_position(pos)
+            self._study_position_on_board = pos
         finally:
             self._syncing_study_positions = False
         self._refresh_study_move_comment_markers(pos)
@@ -412,11 +372,10 @@ class StudyWorkflowMixin:
         current: Optional[QtWidgets.QListWidgetItem],
         previous: Optional[QtWidgets.QListWidgetItem],
     ) -> None:
+        del previous
         if self._syncing_study_positions or current is None:
             return
-        if previous is not None:
-            previous_idx = int(previous.data(QtCore.Qt.UserRole))
-            self._flush_study_comment_for_index(previous_idx)
+        self._flush_current_study_comment()
         idx = int(current.data(QtCore.Qt.UserRole))
         if not (0 <= idx < len(self.study_positions)):
             return
@@ -464,12 +423,21 @@ class StudyWorkflowMixin:
             QtWidgets.QMessageBox.warning(self, "FEN inválida", str(exc))
             return
         side_to_move, fullmove_number = self._current_fen_defaults()
+        self._load_loose_study_position(piece_placement, side_to_move, fullmove_number)
+        self._set_mode("study")
+
+    def _load_loose_study_position(
+        self, piece_placement: str, side_to_move: str, fullmove_number: int
+    ) -> None:
+        """Põe no tabuleiro uma posição que não é de nenhuma entrada da lista."""
+        self._flush_current_study_comment()
+        self._study_position_on_board = None
+        self._refresh_study_positions_list()
         self.study_panel.load_piece_placement(
             piece_placement,
             side_to_move=side_to_move,
             fullmove_number=fullmove_number,
         )
-        self._set_mode("study")
 
     @staticmethod
     def _make_starting_study_position(page_num: int) -> StudyPosition:
@@ -479,6 +447,9 @@ class StudyWorkflowMixin:
             fen=chess.STARTING_BOARD_FEN,
             side_to_move="w",
             fullmove_number=1,
+            # A partida inicial como PGN, e não como FEN de diagrama: um diagrama não
+            # diz se ainda há roque, e a posição inicial tem os quatro.
+            pgn="*",
         )
 
     def _study_starting_position(self) -> None:

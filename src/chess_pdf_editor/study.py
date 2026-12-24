@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from io import StringIO
-from typing import Iterable, Optional, Union
+from typing import Mapping, Optional, Union
 
 import chess
 import chess.pgn
@@ -38,6 +38,49 @@ class StudyMoveEntry:
         }
 
 
+#: Comentários de uma partida, pela sequência UCI até o lance ("0" é a raiz).
+MoveComments = dict[str, dict[str, str]]
+
+
+def validate_pgn(pgn_text: str) -> None:
+    """Recusa o arquivo que não é uma partida, ou que só é até o lance ilegal.
+
+    O `python-chess` nunca falha: um texto qualquer vira uma partida vazia, e um lance
+    ilegal corta o resto em silêncio. Importar as duas coisas apagaria a linha que
+    está no tabuleiro.
+    """
+    text = (pgn_text or "").lstrip("\ufeff").strip()
+    game = chess.pgn.read_game(StringIO(text))
+    if game is None:
+        raise ValueError("PGN inválido ou vazio.")
+    if game.errors:
+        raise ValueError(f"PGN com lance inválido: {game.errors[0]}")
+    if not game.variations and not text.startswith("[") and text != "*":
+        raise ValueError("O arquivo não contém uma partida em PGN.")
+
+
+def merge_pgn_comments(saved: Mapping[str, Mapping[str, str]], from_pgn: MoveComments) -> MoveComments:
+    """Os comentários salvos, mais os que só existiam dentro do texto do PGN.
+
+    Os salvos mandam. Do PGN entra apenas o que nenhum deles diz: ao exportar, o
+    "antes" de um lance da linha principal é escrito depois do lance anterior, e
+    reimportá-lo criaria um segundo dono para o mesmo texto.
+    """
+    merged = {key: dict(values) for key, values in saved.items()}
+    known = sorted(
+        {text.strip() for values in saved.values() for text in values.values() if text.strip()},
+        key=len,
+        reverse=True,
+    )
+    for path, values in from_pgn.items():
+        leftover = " ".join(values.values())
+        for text in known:
+            leftover = leftover.replace(text, "")
+        if path not in merged and leftover.strip():
+            merged[path] = dict(values)
+    return merged
+
+
 class StudyGame:
     """Study board state backed by python-chess PGN nodes.
 
@@ -63,10 +106,6 @@ class StudyGame:
 
     @property
     def cursor(self) -> int:
-        return len(self._path_moves())
-
-    @property
-    def history_length(self) -> int:
         return len(self._path_moves())
 
     def set_start_fen(self, fen: str) -> None:
@@ -142,9 +181,6 @@ class StudyGame:
     def moves(self) -> list[chess.Move]:
         return self._path_moves()
 
-    def all_moves(self) -> list[chess.Move]:
-        return self._mainline_moves()
-
     def san_line(self) -> list[str]:
         board = chess.Board(self._start_fen)
         out: list[str] = []
@@ -191,9 +227,9 @@ class StudyGame:
         self._sync_board_to_current_node()
         return True
 
-    def load_pgn(self, pgn_text: str) -> dict[int, dict[str, str]]:
-        stream = StringIO(pgn_text or "")
-        game = chess.pgn.read_game(stream)
+    def load_pgn(self, pgn_text: str) -> MoveComments:
+        """Troca a partida e devolve os comentários dela, que saem da árvore."""
+        game = chess.pgn.read_game(StringIO((pgn_text or "").lstrip("\ufeff")))
         if game is None:
             raise ValueError("PGN inválido ou vazio.")
         start_board = game.board()
@@ -201,27 +237,51 @@ class StudyGame:
         self._game = game
         self._current_node = self._deepest_mainline_node()
         self._sync_board_to_current_node()
-        comments: dict[int, dict[str, str]] = {}
-        root_comment = game.comment.strip()
-        if root_comment:
-            comments[0] = {"before": root_comment, "after": ""}
-        node = game
-        ply = 0
-        while node.variations:
-            node = node.variation(0)
-            ply += 1
-            comment = node.comment.strip()
-            if comment:
-                comments[ply] = {"before": "", "after": comment}
+        return self._take_comments()
+
+    def _take_comments(self) -> MoveComments:
+        """Tira os comentários da árvore e os devolve por caminho.
+
+        Tira, e não copia: `to_pgn` escreve os comentários que recebe, e um que
+        ficasse também no nó sairia duas vezes — dobrando a cada ida e volta.
+        """
+        comments: MoveComments = {}
+        root = self._game.comment.strip()
+        if root:
+            comments["0"] = {"before": root, "after": ""}
+        self._game.comment = ""
+        pending: list[tuple[chess.pgn.GameNode, str]] = [(self._game, "")]
+        while pending:
+            parent, prefix = pending.pop()
+            for node in parent.variations:
+                path = f"{prefix}{node.move.uci()}"
+                before, after = node.starting_comment.strip(), node.comment.strip()
+                if before or after:
+                    comments[path] = {"before": before, "after": after}
+                node.starting_comment = node.comment = ""
+                pending.append((node, f"{path}|"))
         return comments
+
+    def comments_by_path(self, comments: Mapping[str, Mapping[str, str]]) -> MoveComments:
+        """Só os comentários de lances que existem, todos pela sequência até eles.
+
+        Projetos antigos guardam o número do lance na linha principal.
+        """
+        mainline = self._mainline_moves()
+        out: MoveComments = {}
+        for key, values in comments.items():
+            path = str(key)
+            if path.isdigit():
+                ply = int(path)
+                if ply > len(mainline):
+                    continue
+                path = "|".join(move.uci() for move in mainline[:ply]) or "0"
+            if self._find_node_by_path(self._game, path) is not None:
+                out[path] = dict(values)
+        return out
 
     def to_pgn(
         self,
-        event: str = "Study Session",
-        site: str = "Chess PDF Editor",
-        white: str = "White",
-        black: str = "Black",
-        date: Optional[datetime] = None,
         comment_before: str = "",
         comment_after: str = "",
         comment_ply: Optional[int] = None,
@@ -229,14 +289,18 @@ class StudyGame:
         include_all: bool = False,
     ) -> str:
         game = self._clone_game()
-        now = date or datetime.now()
-        game.headers["Event"] = event
-        game.headers["Site"] = site
-        game.headers["Date"] = now.strftime("%Y.%m.%d")
-        game.headers["Round"] = "-"
-        game.headers["White"] = white
-        game.headers["Black"] = black
-        game.headers["Result"] = self._board.result(claim_draw=True) if self._board.is_game_over(claim_draw=True) else "*"
+        # Só o que falta: a partida importada chega com jogadores, evento e resultado.
+        for name, default in (
+            ("Event", "Study Session"),
+            ("Site", "Chess PDF Editor"),
+            ("Date", datetime.now().strftime("%Y.%m.%d")),
+            ("Round", "-"),
+            ("White", "White"),
+            ("Black", "Black"),
+            ("Result", self._board.result(claim_draw=True)),
+        ):
+            if not game.headers.get(name, "").strip("?.*"):
+                game.headers[name] = default
 
         comments: dict[Union[int, str], dict[str, str]] = {}
         if move_comments:
@@ -301,11 +365,6 @@ class StudyGame:
             append_comment(target, values.get("after", ""))
         append_comment(game, root_comments.get("after", ""))
         return str(game)
-
-    def load_moves(self, moves: Iterable[chess.Move]) -> None:
-        self.clear_moves()
-        for move in moves:
-            self.push_move(move)
 
     def _path_nodes(self) -> list[chess.pgn.GameNode]:
         nodes: list[chess.pgn.GameNode] = []

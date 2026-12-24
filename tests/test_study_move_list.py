@@ -55,7 +55,7 @@ def test_study_panel_marks_commented_moves():
     try:
         panel.study_board._game.push_move(chess.Move.from_uci("e2e4"))
         panel.study_board._game.push_move(chess.Move.from_uci("e7e5"))
-        panel.set_commented_plies({"e2e4|e7e5"})
+        panel.set_commented_paths({"e2e4|e7e5"})
         panel._on_line_changed(["e4", "e5"], 2)
 
         first = panel.moves_tree.topLevelItem(0)
@@ -144,6 +144,8 @@ def test_study_position_click_loads_board_and_preserves_previous_comment():
         StudyPosition(page_num=0, rect_pdf=(0, 0, 1, 1), fen=chess.STARTING_BOARD_FEN),
         StudyPosition(page_num=1, rect_pdf=(0, 0, 1, 1), fen="8/8/8/8/8/8/8/4K3", side_to_move="w"),
     ]
+
+    window._study_position_on_board = window.study_positions[0]
 
     previous = QtWidgets.QListWidgetItem("001")
     previous.setData(QtCore.Qt.UserRole, 0)
