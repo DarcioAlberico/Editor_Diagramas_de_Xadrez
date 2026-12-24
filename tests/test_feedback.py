@@ -124,3 +124,13 @@ def test_a_book_name_with_odd_characters_still_produces_a_valid_filename(
 
     assert (out / SAMPLES_DIRNAME / sample.filename).is_file()
     assert not set(sample.filename) & set(':/\\*?"<>|')
+
+
+def test_a_labels_file_without_a_final_newline_is_not_corrupted(service, tmp_path: Path) -> None:
+    """Editado à mão e salvo sem a última quebra: a linha nova colava na anterior (§61)."""
+    destino = tmp_path / "dataset"
+    export_training_samples(str(destino), service, [_operation()], source_pdf="livro.pdf")
+    labels = destino / LABELS_FILENAME
+    labels.write_bytes(labels.read_bytes().rstrip(b"\r\n"))
+    export_training_samples(str(destino), service, [_operation()], source_pdf="livro.pdf")
+    assert [row["fen"] for row in _read_labels(destino)] == [FEN, FEN]

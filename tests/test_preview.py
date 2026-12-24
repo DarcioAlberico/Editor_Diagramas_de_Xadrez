@@ -228,3 +228,26 @@ def test_export_skips_operations_outside_page_range(tmp_path: Path) -> None:
         include_lichess_link=False,
     )
     assert out_path.exists()
+
+
+def test_the_preview_shows_the_annotations_the_export_keeps(tmp_path: Path) -> None:
+    """O PDF exportado leva o destaque do leitor; a prévia o escondia (§61)."""
+    source = tmp_path / "anotado.pdf"
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text(fitz.Point(72, 100), "lance importante", fontsize=18)
+    page.add_highlight_annot(page.search_for("importante")[0])
+    doc.save(str(source))
+    doc.close()
+
+    operation = _make_operation()
+    output = tmp_path / "saida.pdf"
+    apply_operations_to_pdf(str(source), str(output), [operation])
+    service, exported = PdfService(str(source)), PdfService(str(output))
+    try:
+        preview = _image(service.render_page_with_operations(0, 1.0, [operation]).image_png)
+        final = _image(exported.render_page(0, zoom=1.0).image_png)
+        assert preview.tobytes() == final.tobytes()
+    finally:
+        service.close()
+        exported.close()

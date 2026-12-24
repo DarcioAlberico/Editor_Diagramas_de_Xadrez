@@ -254,3 +254,62 @@ def test_the_status_label_follows_the_threshold_constant(main_window, monkeypatc
     if "indisponível" in texto:
         pytest.skip("sem motor local: o rotulo mostra a indisponibilidade, nao o limiar")
     assert "0,65" in texto, f"o limiar nao veio da constante: {texto!r}"
+
+
+# ---------------------------------------------------------------------------
+# Diagramas empilhados e página girada (§61)
+# ---------------------------------------------------------------------------
+
+
+def test_the_label_never_lands_on_the_neighbour_board(tmp_path: Path) -> None:
+    """Num livro com diagramas empilhados, "logo abaixo" é o tabuleiro seguinte — que
+    não é texto, e por isso passava por espaço livre."""
+    abaixo = (100.0, DIAGRAM[3] + 6.0, 260.0, DIAGRAM[3] + 166.0)
+    out = tmp_path / "saida.pdf"
+    apply_operations_to_pdf(
+        str(_make_pdf(tmp_path / "empilhados.pdf")),
+        str(out),
+        [
+            OverlayOperation(page_num=0, rect_pdf=DIAGRAM, fen=FEN),
+            OverlayOperation(page_num=0, rect_pdf=abaixo, fen=FEN),
+        ],
+    )
+    doc = fitz.open(str(out))
+    try:
+        assert _label_count(doc[0]) == 2
+        for link in _link_rects(doc[0]):
+            for board in (DIAGRAM, abaixo):
+                assert (link & fitz.Rect(board)).is_empty
+    finally:
+        doc.close()
+
+
+@pytest.mark.parametrize("rotation", [90, 180, 270])
+def test_on_a_rotated_page_the_label_is_below_and_upright(tmp_path: Path, rotation: int) -> None:
+    """Abaixo e em pé para quem lê, e não no espaço em que a página foi escrita."""
+    source = tmp_path / "girada.pdf"
+    doc_in = fitz.open()
+    doc_in.new_page(width=PAGE_W, height=PAGE_H).set_rotation(rotation)
+    doc_in.save(str(source))
+    doc_in.close()
+    board = (100.0, 100.0, 260.0, 260.0)
+    out = tmp_path / "saida.pdf"
+    apply_operations_to_pdf(
+        str(source), str(out), [OverlayOperation(page_num=0, rect_pdf=board, fen=FEN)]
+    )
+    # Só a imagem diz o que o leitor vê: refaz a página sem rotação e procura o azul.
+    doc = fitz.open(str(out))
+    try:
+        pixmap = doc[0].get_pixmap(matrix=fitz.Matrix(2, 2))
+        blue = [
+            (x / 2, y / 2)
+            for y in range(pixmap.height)
+            for x in range(pixmap.width)
+            if pixmap.pixel(x, y)[2] > 200 and pixmap.pixel(x, y)[0] < 80
+        ]
+    finally:
+        doc.close()
+    xs, ys = [x for x, _ in blue], [y for _, y in blue]
+    assert min(ys) > board[3] and max(ys) < board[3] + 20, "o rótulo não está logo abaixo"
+    assert max(xs) - min(xs) > 2 * (max(ys) - min(ys)), "o rótulo está deitado"
+    assert (min(xs) + max(xs)) / 2 == pytest.approx(180.0, abs=4.0), "não está centralizado"

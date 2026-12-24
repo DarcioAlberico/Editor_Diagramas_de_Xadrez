@@ -185,7 +185,11 @@ def audit(piece_placement: str, side_to_move: str = "w") -> list[Finding]:
         findings.append(_finding_for(flag, SEVERITY_IMPOSSIBLE))
 
     side_only = _status_flags(given & ~flipped)
-    if side_only:
+    if side_only and _status_flags(flipped & ~given):
+        # Trocar o lado só troca o motivo: um xeque triplo é "o rei de quem não joga
+        # está em xeque" de um lado e "xeques demais" do outro (§61).
+        findings.extend(_finding_for(flag, SEVERITY_IMPOSSIBLE) for flag in side_only)
+    elif side_only:
         reasons = "; ".join(_FLAG_MESSAGES[flag][1] for flag in side_only)
         lado = "brancas" if side == "w" else "pretas"
         outro = "pretas" if side == "w" else "brancas"

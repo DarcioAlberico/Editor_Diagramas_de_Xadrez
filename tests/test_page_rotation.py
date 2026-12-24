@@ -467,3 +467,36 @@ def test_text_extraction_from_a_selection_works_on_a_rotated_page(
         service.close()
 
     assert "Diagrama 12" in text, f"não leu o texto da seleção: {text!r}"
+
+
+@pytest.mark.parametrize("rotation", [90, 180, 270])
+def test_the_padding_grows_the_side_the_user_sees(tmp_path: Path, rotation: int) -> None:
+    """`Topo` é o topo de quem lê. Aplicado no espaço de escrita, crescia outro lado (§61)."""
+    source = tmp_path / "in.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=PAGE_WIDTH, height=PAGE_WIDTH)
+    page.draw_rect(page.rect, color=None, fill=MAGENTA)
+    page.set_rotation(rotation)
+    doc.save(str(source))
+    doc.close()
+
+    output = tmp_path / "out.pdf"
+    board = (200.0, 200.0, 300.0, 300.0)
+    apply_operations_to_pdf(
+        str(source),
+        str(output),
+        [
+            OverlayOperation(
+                page_num=0, rect_pdf=board, fen=FEN, whiteout_padding_top_pt=30.0
+            )
+        ],
+        include_lichess_link=False,
+    )
+    result = fitz.open(str(output))
+    try:
+        pixmap = result[0].get_pixmap()
+        assert pixmap.pixel(250, 180) == (255, 255, 255), "o topo não foi limpo"
+        for x, y in ((250, 320), (180, 250), (320, 250)):
+            assert pixmap.pixel(x, y) == (255, 0, 255), "outro lado foi limpo no lugar"
+    finally:
+        result.close()

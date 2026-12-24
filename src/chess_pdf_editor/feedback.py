@@ -107,8 +107,12 @@ def _append_labels(labels_path: Path, rows: Sequence[dict[str, object]]) -> None
     Acrescentar em vez de reescrever é deliberado: o arquivo do projeto de origem tem
     milhares de linhas rotuladas à mão, e uma exportação daqui não pode substituí-lo.
     """
-    is_new = not labels_path.exists() or labels_path.stat().st_size == 0
+    existing = labels_path.read_bytes() if labels_path.exists() else b""
+    is_new = not existing
     with open(labels_path, "a", encoding="utf-8", newline="") as fh:
+        if existing and not existing.endswith((b"\n", b"\r")):
+            # Editado à mão e salvo sem a última quebra: a linha nova colaria nela.
+            fh.write("\r\n")
         writer = csv.DictWriter(fh, fieldnames=list(LABELS_COLUMNS))
         if is_new:
             writer.writeheader()

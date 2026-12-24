@@ -238,14 +238,19 @@ def _render_with_merida_font(piece_placement: str, size_px: int) -> Optional[byt
     if font_path is None:
         return None
 
+    sq = size_px / 8.0
+    try:
+        font = ImageFont.truetype(str(font_path), max(22, int(sq * 0.98)))
+    except OSError:
+        logger.warning("Fonte Merida ilegivel: %s", font_path, exc_info=True)
+        return None
+
     # A Merida e uma fonte legada: as pecas estao mapeadas em letras ASCII
     # (com variantes por cor de casa), nao nos code points Unicode de xadrez.
     # Usar PIECE_UNICODE aqui produziria apenas glifos ".notdef".
     rows = _merida_rows(piece_placement)
     image = Image.new("RGB", (size_px, size_px), "white")
     draw = ImageDraw.Draw(image)
-    sq = size_px / 8.0
-    font = ImageFont.truetype(str(font_path), max(22, int(sq * 0.98)))
 
     for rank, row in enumerate(rows):
         for file_idx, glyph in enumerate(row):

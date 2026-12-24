@@ -404,3 +404,28 @@ def test_default_and_explicit_no_are_different_states() -> None:
         _state([_op(include_lichess_link=False)]),
     )
     assert not igual.changed, "a mesma escolha virou mudanca"
+
+
+# ---------------------------------------------------------------------------
+# Estudo e candidatos (§61)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("campo, rotulo", [("study_positions", "estudo"), ("candidates", "candidatos")])
+def test_new_study_and_candidates_count_as_a_change(campo, rotulo) -> None:
+    """O resumo listava "0 → 1" e, logo abaixo, dizia que nada mudou."""
+    novo = StudyPosition(page_num=0, rect_pdf=RECT, fen=FEN) if campo == "study_positions" else _op()
+    diff = diff_states(_state(), _state(**{campo: [novo]}))
+    assert diff.has_changes
+    texto = format_diff(diff)
+    assert rotulo in texto and "nada mudou" not in texto
+
+
+def test_an_edited_study_comment_is_a_change() -> None:
+    antes = StudyPosition(page_num=0, rect_pdf=RECT, fen=FEN)
+    depois = StudyPosition(
+        page_num=0, rect_pdf=RECT, fen=FEN, move_comments={"e2e4": {"after": "melhor"}}
+    )
+    diff = diff_states(_state(study_positions=[antes]), _state(study_positions=[depois]))
+    assert diff.has_changes
+    assert "estudo" in format_diff(diff)

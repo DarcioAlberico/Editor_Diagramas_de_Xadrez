@@ -294,3 +294,12 @@ def test_the_report_carries_the_audit(tmp_path) -> None:
 
     assert any("impossível" in aviso for aviso in rows[0].avisos)
     assert rows[1].avisos == []
+
+
+@pytest.mark.parametrize("side", ["w", "b"])
+def test_a_position_illegal_for_different_reasons_on_each_side_is_impossible(side) -> None:
+    """Xeque triplo: com as brancas a jogar, o rei de quem não joga está em xeque; com
+    as pretas, são xeques demais. O aviso prometia que trocar o lado resolvia (§61)."""
+    xeque_triplo = "4k3/8/5N2/1B6/8/8/8/K3R3"
+    assert is_impossible(xeque_triplo, side)
+    assert "lado_a_jogar_trocado" not in [f.code for f in audit(xeque_triplo, side)]

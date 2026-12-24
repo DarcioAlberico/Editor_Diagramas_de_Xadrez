@@ -273,3 +273,18 @@ def test_the_worker_writes_the_files_it_was_given(main_window, qapp, tmp_path) -
     assert (written, failures) == (2, 0)
     assert Path(index_path).name == INDEX_NAME
     assert len(list(tmp_path.glob("*.svg"))) == 2
+
+
+def test_a_locked_index_does_not_condemn_the_diagrams(tmp_path, monkeypatch) -> None:
+    """`indice.csv` aberto no Excel: os diagramas foram gravados, e o app dizia que a
+    exportação inteira tinha falhado (§61)."""
+    from chess_pdf_editor import diagram_export
+
+    def _trancado(*_args):
+        raise PermissionError("aberto em outro programa")
+
+    monkeypatch.setattr(diagram_export, "_write_index", _trancado)
+    result = export_diagrams([_op()], tmp_path)
+    assert result.total_written == 1
+    assert result.index_path is None
+    assert [name for name, _error in result.failed] == [INDEX_NAME]
