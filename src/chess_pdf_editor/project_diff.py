@@ -198,8 +198,8 @@ def _reasons(before: OverlayOperation, after: OverlayOperation) -> tuple[str, ..
     ):
         reasons.append(REASON_STYLE)
     if (
-        str(getattr(before, "side_to_move", "w")) != str(getattr(after, "side_to_move", "w"))
-        or int(getattr(before, "fullmove_number", 1)) != int(getattr(after, "fullmove_number", 1))
+        before.side_to_move != after.side_to_move
+        or before.fullmove_number != after.fullmove_number
     ):
         reasons.append(REASON_META)
     # `None` (segue a global) e `False` (recusa deste diagrama) sao estados

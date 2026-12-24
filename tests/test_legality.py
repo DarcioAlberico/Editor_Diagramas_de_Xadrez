@@ -301,3 +301,16 @@ def test_a_position_illegal_for_different_reasons_on_each_side_is_impossible(sid
     xeque_triplo = "4k3/8/5N2/1B6/8/8/8/K3R3"
     assert is_impossible(xeque_triplo, side)
     assert "lado_a_jogar_trocado" not in [f.code for f in audit(xeque_triplo, side)]
+
+
+def test_exactly_as_many_promotions_as_missing_pawns_is_possible() -> None:
+    """Uma dama a mais e um peão a menos fecham a conta."""
+    assert is_impossible("rnbqkbnr/pppppppp/8/8/8/4Q3/PPPPPPP1/RNBQKBNR") is False
+    assert is_impossible("rnbqkbnr/pppppppp/8/8/8/4Q3/PPPPPPPP/RNBQKBNR") is True
+
+
+@pytest.mark.parametrize("side, name", [("w", "brancas"), ("b", "pretas")])
+def test_the_swapped_side_message_names_the_side(side, name) -> None:
+    board = "4k3/8/8/8/8/8/8/K3R3" if side == "w" else "4r2k/8/8/8/8/8/8/4K3"
+    (finding,) = audit(board, side)
+    assert finding.message.startswith(f"com as {name} a jogar")

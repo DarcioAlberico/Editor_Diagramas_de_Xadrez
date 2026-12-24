@@ -338,10 +338,7 @@ class StudyGame:
         for ply_idx, move in enumerate(moves_to_export, start=1):
             ply_comments = comments.get(ply_idx, {})
             _append_comment(node, ply_comments.get("before", ""))
-            child = next((variation for variation in node.variations if variation.move == move), None)
-            if child is None:
-                child = node.add_variation(move)
-            node = child
+            node = node.variation(move)
             _append_comment(node, ply_comments.get("after", ""))
 
         for key, values in comments.items():

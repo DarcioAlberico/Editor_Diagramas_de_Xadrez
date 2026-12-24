@@ -134,3 +134,13 @@ def test_a_labels_file_without_a_final_newline_is_not_corrupted(service, tmp_pat
     labels.write_bytes(labels.read_bytes().rstrip(b"\r\n"))
     export_training_samples(str(destino), service, [_operation()], source_pdf="livro.pdf")
     assert [row["fen"] for row in _read_labels(destino)] == [FEN, FEN]
+
+
+def test_a_sliver_is_not_a_training_sample(service, tmp_path: Path) -> None:
+    """Uma tira esticada para 800×800 ensinaria lixo ao classificador."""
+    x0, y0, x1, y1 = DIAGRAM_RECT
+    slivers = [
+        OverlayOperation(page_num=0, rect_pdf=rect, fen=FEN)
+        for rect in ((x0, y0, x0 + 5.0, y1), (x0, y0, x1, y0 + 5.0))
+    ]
+    assert export_training_samples(str(tmp_path / "d"), service, slivers) == []

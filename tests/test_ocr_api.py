@@ -179,3 +179,22 @@ def test_a_page_without_boards_is_an_answer(monkeypatch) -> None:
     _respostas(monkeypatch, {"id": "x", "status": "ok", "results": []})
     prediction = OcrApiClient(endpoint="https://fake/predict").predict(b"png-bytes")
     assert (prediction.results, prediction.status) == ([], 0)
+
+
+def test_the_book_page_is_never_sent_to_where_the_service_redirects(monkeypatch, clean_env) -> None:
+    """Seguir o redirecionamento mandaria a página para um host que ninguém escolheu."""
+    calls = []
+
+    def _post(url, **kwargs):
+        calls.append((url, kwargs["allow_redirects"]))
+        return _FakeResponse({}, status_code=300)
+
+    monkeypatch.setattr(ocr_api.requests, "post", _post)
+    with pytest.raises(OcrApiError, match="redirecionamento HTTP 300"):
+        OcrApiClient(endpoint="https://so-esse/predict").predict(b"png")
+    assert calls == [("https://so-esse/predict", False)]
+
+
+@pytest.mark.parametrize("raw, expected", [(0, 0.0), (1, 1.0), (100, 1.0)])
+def test_the_ends_of_the_confidence_scale_are_valid(monkeypatch, raw, expected) -> None:
+    assert _predict_with(monkeypatch, {"confidence": raw}).results[0].confidence == expected
